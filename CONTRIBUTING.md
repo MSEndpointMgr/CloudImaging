@@ -182,3 +182,14 @@ body, so the published text equals the file:
   update the version in the artifact table and replace the notices.
 - The `-latest` alias releases keep their one-line body pointing at the
   versioned release.
+
+### Simulating a release
+
+Every release workflow can run as a dry run. It builds, checks and packages
+the version exactly as the release would, but creates no tag or release and
+moves no alias. The packages are kept as an artifact of the run for 7 days.
+The branch it runs on must contain the notes file for that version:
+
+```powershell
+gh workflow run release-client.yml --ref <branch> -f tag_name=1.1.0 -f dry_run=true
+```
