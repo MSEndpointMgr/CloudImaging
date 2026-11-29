@@ -7,16 +7,26 @@ import { Skeleton } from './ui/skeleton.tsx';
 import { UndoChangeButton } from './ui/unsaved-change.tsx';
 import { unsavedRail } from '../lib/unsavedChanges.ts';
 import { cn } from '../lib/utils.ts';
+import { useToast, type ToastOptions } from '../context/toastContext.tsx';
 import { fetchUpdateStatus, triggerUpdateCheck, displayVersion, type UpdateStatus, type UpdateCheckStatus } from '../lib/updateCheck.ts';
 
-/** Plain-language explanation for each non-`ok` status, so the panel never shows a bare code. */
-const STATUS_MESSAGE: Record<UpdateCheckStatus, string> = {
-  ok: '',
-  disabled: 'Version checking is turned off. Enable it below to see whether a newer release is available.',
-  unreachable: 'Could not reach github.com. This is expected if outbound internet access is restricted.',
-  'rate-limited': 'GitHub temporarily declined the request. It will be retried automatically later.',
-  unknown: 'No published release was found to compare against.',
+/** Plain-language outcome for each status without a comparison, so a notification never shows a bare code. */
+const NO_COMPARISON: Record<Exclude<UpdateCheckStatus, 'ok'>, ToastOptions> = {
+  disabled: { status: 'info', title: 'Version checking is turned off', description: 'Turn on Check GitHub for new releases, then save.' },
+  unreachable: { status: 'error', title: 'Could not reach github.com', description: 'This is expected if outbound internet access is restricted.' },
+  'rate-limited': { status: 'error', title: 'GitHub declined the request', description: 'The portal tries again automatically later.' },
+  unknown: { status: 'info', title: 'No published release found', description: 'There is nothing to compare this deployment against yet.' },
 };
+
+/** The notification that reports the outcome of a manual check. */
+function checkOutcome(result: UpdateStatus | null): ToastOptions {
+  if (!result) return { status: 'error', title: 'Could not check for a newer release', description: 'The request failed. Try again in a moment.' };
+  if (result.status !== 'ok') return NO_COMPARISON[result.status];
+  if (result.updateAvailable) {
+    return { status: 'info', title: `Cloud Imaging ${displayVersion(result.latest)} is available`, description: `This deployment runs ${displayVersion(result.current)}.` };
+  }
+  return { status: 'success', title: 'This deployment is up to date', description: result.latest ? `The latest release is ${displayVersion(result.latest)}.` : undefined };
+}
 
 interface Props {
   enabled: boolean;
@@ -49,10 +59,12 @@ function MetadataValue({
  * Version panel and opt-in toggle for the Configuration page.
  *
  * The toggle reflects unsaved state from the parent form, but the status shown is whatever the
- * backend last resolved, so it only changes after the setting is saved and re-checked.
+ * backend last resolved, so it only changes after the setting is saved and re-checked. A manual
+ * check reports its outcome as a notification, so the card carries no status text of its own.
  */
 export function UpdateCheckPanel({ enabled, savedEnabled, onChange, disabled = false }: Props): React.ReactElement {
   const changed = savedEnabled !== undefined && savedEnabled !== enabled;
+  const { notify } = useToast();
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [checkStatus, setCheckStatus] = useState<ButtonStatus>('idle');
@@ -68,28 +80,12 @@ export function UpdateCheckPanel({ enabled, savedEnabled, onChange, disabled = f
   const checkNow = async () => {
     setCheckStatus('loading');
     const result = await triggerUpdateCheck();
-    if (result) {
-      setStatus(result);
-      setCheckStatus('success');
-    } else {
-      setCheckStatus('error');
-    }
+    if (result) setStatus(result);
+    const outcome = checkOutcome(result);
+    notify(outcome);
+    setCheckStatus(outcome.status === 'error' ? 'error' : 'success');
     setTimeout(() => setCheckStatus('idle'), 2000);
   };
-
-  // Outcome and recency belong together: on their own rows they read as two unrelated facts.
-  const statusLine = loading || !status
-    ? ''
-    : [
-        status.status !== 'ok'
-          ? STATUS_MESSAGE[status.status]
-          : status.updateAvailable
-            ? ''
-            : 'This deployment is up to date.',
-        status.checkedAt ? `Last checked ${new Date(status.checkedAt).toLocaleString()}.` : '',
-      ]
-        .filter(Boolean)
-        .join(' ');
 
   return (
     <Card>
@@ -155,8 +151,6 @@ export function UpdateCheckPanel({ enabled, savedEnabled, onChange, disabled = f
             </MetadataValue>
           </div>
         </div>
-
-        {statusLine && <p className="text-xs text-muted-foreground">{statusLine}</p>}
 
         {!loading && status?.updateAvailable && status.releaseUrl && (
           <a
