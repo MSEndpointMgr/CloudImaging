@@ -11,6 +11,7 @@
     - a missing Template Spec notice when Bicep or the deployment wizard changed
     - release workflows that no longer stamp the tag into an artifact, or no longer produce the alias releases and asset names the products download
     - a Client or Media Builder project that no longer gives builds outside the release workflows the 0.0.0-dev version
+    - a release workflow that cannot be simulated, or whose dry run would still create a release or push a tag
     Nothing is changed: the script only reads the repository and the tags on origin.
 
 .PARAMETER BackendVersion
@@ -36,13 +37,14 @@
     Author:      MSEndpointMgr
     Contact:     @MSEndpointMgr
     Created:     2026-11-14
-    Updated:     2026-11-23
+    Updated:     2026-11-29
 
     Version history:
     1.0.0 - (2026-11-14) Script created
     1.0.1 - (2026-11-14) Moved into the cloud-imaging-release skill; an unstamped Media Builder executable is now a Fail
     1.0.2 - (2026-11-14) Default target is the next unreleased draft, not the newest
     1.0.3 - (2026-11-23) Warns when the Client or Media Builder project loses its 0.0.0-dev default version, or the Client release stops checking the published exe's version
+    1.0.4 - (2026-11-29) Fails when a release workflow step would publish on a dry run, and warns when a workflow has no dry_run input
 #>
 [CmdletBinding()]
 param (
@@ -442,6 +444,28 @@ Process {
         }
         else {
             Add-Finding -Status OK -Stream "All" -Area "Release contracts" -Detail "Alias releases and asset names match what Media Builder and the portal update check read."
+        }
+
+        # A dry run is only safe if it publishes nothing, so every step that creates a release or pushes a tag must be skipped on one.
+        $ReleaseWorkflows = @(
+            [PSCustomObject]@{ Stream = "Backend/IaC"; File = "release-iac.yml"; Text = $BackendWorkflow },
+            [PSCustomObject]@{ Stream = "Media Builder"; File = "release-mediabuilder.yml"; Text = $MediaBuilderWorkflow },
+            [PSCustomObject]@{ Stream = "Client"; File = "release-client.yml"; Text = $ClientWorkflow }
+        )
+        foreach ($Workflow in $ReleaseWorkflows) {
+            if ($Workflow.Text -notmatch '(?m)^\s+dry_run:\s*$') {
+                Add-Finding -Status Warning -Stream $Workflow.Stream -Area "Dry run" -Detail "$($Workflow.File) has no dry_run input, so this release cannot be simulated first."
+                continue
+            }
+
+            # Steps start at their '- name:' or '- uses:' line. A publishing step that never mentions dry_run runs on one too.
+            $Unguarded = @([regex]::Split($Workflow.Text, '(?m)^(?=[ \t]+- (?:name|uses):)') | Where-Object { $_ -match 'softprops/action-gh-release|gh release delete|git push' -and $_ -notmatch 'dry_run' } | ForEach-Object { ($_ -split '\r?\n')[0] -replace '^\s*- (?:name|uses):\s*', '' })
+            if ($Unguarded.Count -gt 0) {
+                Add-Finding -Status Fail -Stream $Workflow.Stream -Area "Dry run" -Detail "$($Workflow.File) would still publish on a dry run: $($Unguarded -join '; '). Skip these steps when steps.tag.outputs.dry_run is true."
+            }
+            else {
+                Add-Finding -Status OK -Stream $Workflow.Stream -Area "Dry run" -Detail "$($Workflow.File) can be simulated, and a dry run creates no tag or release."
+            }
         }
     }
     catch [System.Exception] {

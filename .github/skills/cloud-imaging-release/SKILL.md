@@ -1,6 +1,6 @@
 ---
 name: cloud-imaging-release
-description: 'The one way to release a new version of Cloud Imaging (Backend/IaC, Media Builder and Client). Use when asked to "release", "cut a release", "ship v1.x", "new version", "tag a release", "check release readiness", "are the versions right", "prepare release notes" or "trigger the release workflows". Checks that versions line up across all components, confirms the versions with the user, writes release notes and docs, runs pre-release gates, pushes tags in dependency order and verifies the GitHub Releases.'
+description: 'The one way to release a new version of Cloud Imaging (Backend/IaC, Media Builder and Client). Use when asked to "release", "cut a release", "ship v1.x", "new version", "tag a release", "check release readiness", "are the versions right", "prepare release notes", "simulate a release", "dry run a release" or "trigger the release workflows". Checks that versions line up across all components, confirms the versions with the user, writes release notes and docs, runs pre-release gates, simulates the release without publishing anything, pushes tags in dependency order and verifies the GitHub Releases.'
 argument-hint: 'Optional: versions per stream, e.g. backend 1.1.0, mediabuilder 1.1.0, client 1.1.0'
 ---
 
@@ -27,6 +27,8 @@ Facts the workflows enforce:
   cuts stable releases.
 - Each workflow runs a High/Critical dependency vulnerability gate and fails on a hit.
 - There is no `needs` between streams; the order below is this skill's job.
+- Each workflow has a `dry_run` input that runs everything up to publishing and publishes nothing
+  (see *Simulating a release*).
 
 ## How versions work
 
@@ -66,10 +68,41 @@ It prints one row per stream (last released tag, target version, commits since, 
 drafts) and a list of findings marked `Fail` (blocks the release) or `Warning` (fix or accept).
 Without versions, each stream targets the next notes draft above its last released tag.
 
+## Simulating a release
+
+A dry run does everything a release does up to publishing: it checks the notes file, runs the
+dependency gate, builds and stamps the target version (the Client release also checks the exe's
+version), packages, writes `SHA256SUMS` and, for a stable version, stages the alias assets. It
+creates no tag and no GitHub Release and moves no alias. The packages are kept as an artifact of
+the run for 7 days, and the run summary lists the commit built and each asset's SHA-256.
+
+Use it when the user asks to simulate or dry-run a release, and offer it in step 8 before the
+release pull request is merged.
+
+1. The run reads the workflow and the notes file from the branch it is dispatched on, so that
+   branch must be on origin and contain the notes for the target version. Its workflows must have
+   the `dry_run` input; GitHub rejects an input a workflow does not define, so a dry run can never
+   become a real release by accident.
+2. Ask the user, then dispatch each in-scope stream. Dry runs publish nothing, so all streams can
+   run at once:
+   `gh workflow run <workflow> --ref <branch> -f tag_name=<version> -f dry_run=true`
+3. Find each run (it can take a few seconds to appear) and watch it:
+   `gh run list --workflow <workflow> --branch <branch> --limit 1`, then
+   `gh run watch <id> --exit-status`. On failure: `gh run view <id> --log-failed`.
+4. Report per stream: the result, the run URL (its summary lists the commit built and each
+   asset's SHA-256) and any failure with its fix. The log carries the same facts:
+   `gh run view <id> --log | Select-String 'Release tag|Dry run|SHA-256'`. To inspect the
+   packages, run `gh run download <id> --dir <scratch folder>` and delete the folder afterwards.
+
+When the target tag does not exist yet, the dry run builds the branch's head commit, which is what
+`origin/main` holds once the branch is merged. When the tag exists, it builds the tag's commit. A
+dry run does not exercise the tag push trigger, the GitHub Release step or the alias move; step 10
+still verifies those.
+
 ## Hard rules
 
-- Never push a tag, commit, push, delete a tag or re-run a release without explicit user
-  confirmation for that step.
+- Never push a tag, commit, push, delete a tag, dispatch a release workflow (dry runs included) or
+  re-run a release without explicit user confirmation for that step.
 - The user often edits the repo in parallel sessions. Never stage, commit or revert files you did
   not change for this release; list them and ask.
 - Release notes and docs: no spec, requirement or task identifiers (`FR-`, `SC-`, `T0`, `US`,
@@ -169,6 +202,8 @@ Re-run the check script with the confirmed versions and fix every `Fail`, then e
 | `main.json` not rebuilt | `az bicep build --file src/deploy/bicep/main.bicep --outfile src/deploy/bicep/main.json` |
 | Version stamping or release contract `Fail` | A workflow or a consumer of the release assets changed. Report it; fixing it is a code change the user approves. |
 | No `0.0.0-dev` default in an app project | Test builds of that app report `1.0.0` again. Report it; restoring the default is a code change the user approves. |
+| Dry run `Fail` | A workflow step that creates a release or pushes a tag is not skipped on a dry run. Do not simulate that stream; report it, fixing it is a workflow change the user approves. |
+| No `dry_run` input | That stream can be released but not simulated. Report it. |
 
 Then read the target notes of all in-scope streams side by side; the script cannot check these:
 1. Minimum versions agree in both directions and match the Version Compatibility row.
@@ -198,10 +233,13 @@ CI is checked after the merge in step 8, because that is the commit that gets ta
 ### 8. Pull request, merge, CI
 1. Ask the user, then open a pull request with only the release files using the
    `git-commit-pr` skill (branch e.g. `release/<stream>-v<ver>`).
-2. Tags are pushed only after the PR is merged. Wait for the user to confirm the merge, then
+2. Offer a dry run of every in-scope stream on the pull request branch (see *Simulating a
+   release*). It catches build, stamping, packaging and notes failures before anything is tagged.
+   Fixes go on the same branch, then that stream is dry-run again.
+3. Tags are pushed only after the PR is merged. Wait for the user to confirm the merge, then
    `git fetch origin main --tags` and check the notes are there:
    `git show origin/main:<notesPath>`.
-3. CI on the merged commit: `gh run list --workflow ci.yml --branch main --limit 5` must show
+4. CI on the merged commit: `gh run list --workflow ci.yml --branch main --limit 5` must show
    success for `origin/main`'s head. CI does not gate tags on its own.
 
 ### 9. Push tags in dependency order
