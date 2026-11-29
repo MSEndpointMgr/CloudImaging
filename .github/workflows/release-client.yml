@@ -146,11 +146,10 @@ jobs:
 
       # CloudImaging.Client.csproj has no <RuntimeIdentifiers>, so a plain solution restore
       # produces an assets file with no win-x64/win-arm64 target -- the later --no-restore
-      # publish then fails with NETSDK1047. Restore the project itself with each RID instead.
-      - name: Restore CloudImaging.Client (win-x64, win-arm64)
-        run: |
-          dotnet restore src/CloudImaging.Client/CloudImaging.Client.csproj -r win-x64
-          dotnet restore src/CloudImaging.Client/CloudImaging.Client.csproj -r win-arm64
+      # publish then fails with NETSDK1047. Restore the project itself with a RID instead. This
+      # restore only feeds the dependency gate; the build step restores each RID it publishes.
+      - name: Restore CloudImaging.Client (win-x64)
+        run: dotnet restore src/CloudImaging.Client/CloudImaging.Client.csproj -r win-x64
 
       # Release gate: halt before the client is built or published if one of its
       # dependencies has a known High/Critical advisory. Runs after restore because
@@ -170,6 +169,9 @@ jobs:
           # The Client shows this in its title bar and reports it with Autopilot requests; without it the build says "dev".
           $semver = '${{ steps.tag.outputs.version }}' -replace '^v', ''
           foreach ($rid in 'win-x64', 'win-arm64') {
+            # Each restore rewrites the assets file with only its own RID's target, so restoring both
+            # up front left nothing for win-x64. Restore each RID right before its publish instead.
+            dotnet restore src/CloudImaging.Client/CloudImaging.Client.csproj -r $rid
             dotnet publish src/CloudImaging.Client/CloudImaging.Client.csproj -c Release -r $rid --self-contained -o "publish/Client-$rid" --no-restore -p:Version=$semver
             # Checked on the published exe itself, so nothing in the build can override the tag unnoticed.
             $product = (Get-Item "publish/Client-$rid/CloudImaging.Client.exe").VersionInfo.ProductVersion
