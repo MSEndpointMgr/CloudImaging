@@ -17,6 +17,18 @@ function progressBar(label: string): Element {
   return match;
 }
 
+/** Opens Details and returns each item's lines by label, in the order shown. */
+function openDetails(): Record<string, string[]> {
+  const toggle = screen.getByRole('button', { name: 'Details' });
+  fireEvent.click(toggle);
+  const list = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
+  if (!list) throw new Error('Details did not open');
+  return Object.fromEntries([...list.querySelectorAll('dt')].map(term => [
+    term.textContent ?? '',
+    [...term.parentElement!.querySelectorAll('dd')].map(line => line.textContent ?? ''),
+  ]));
+}
+
 describe('Portal frontend: session progress details', () => {
   afterEach(cleanup);
 
@@ -34,6 +46,8 @@ describe('Portal frontend: session progress details', () => {
     expect(screen.queryByText('\u2014')).toBeNull();
     expect(document.querySelectorAll('p.tabular-nums')).toHaveLength(5);
     expect(screen.getByText('Waiting for the first progress report')).toBeTruthy();
+    // Nothing is pinned, so there is nothing to put under Details.
+    expect(screen.queryByRole('button', { name: 'Details' })).toBeNull();
   });
 
   it('shows elapsed time per step and the running step in the focus card', () => {
@@ -170,13 +184,13 @@ describe('Portal frontend: session progress details', () => {
       const labels = [...container.querySelectorAll('ol > li > p:first-of-type')].map((p) => p.textContent);
       expect(labels).toEqual(['Prepare disk', 'Download image', 'Apply image', 'Prepare setup', 'Configure boot', 'Configure recovery']);
       expect(container.querySelector('ol')?.getAttribute('style')).toContain('repeat(6, minmax(0, 1fr))');
-      expect(screen.getByText('Setup profile: Stockholm and Gothenburg, version 8')).toBeTruthy();
+      expect(openDetails()['Setup profile']).toEqual(['Stockholm and Gothenburg, version 8']);
     });
 
     it('shows Prepare setup when reported, even without a pin', () => {
       render(<SessionProgressDetails overallPercent={60} currentStep="PrepareSetup" steps={[{ stepName: 'PrepareSetup', status: 'InProgress', stepProgressPercent: 40 }]} />);
 
-      expect(screen.getByText('No setup profile')).toBeTruthy();
+      expect(openDetails()['Setup profile']).toEqual(['No setup profile']);
     });
 
     it('marks a step completed with warnings, summarizes the item counts and lists failures straight away', async () => {
@@ -270,13 +284,13 @@ describe('Portal frontend: session progress details', () => {
   describe('Install drivers', () => {
     const driverPin = { driverModelName: 'HP EliteBook 840 G11', driverRelease: 'Windows11_24H2', driverSetVersion: 7, driverSkipReason: null, driverMatchKey: '8C26', driverChosenManually: false, driverChosenBy: null };
 
-    it('shows the step between Apply image and Prepare setup when a driver set is pinned, with the set line', () => {
+    it('shows the step between Apply image and Prepare setup when a driver set is pinned, with the set under Details', () => {
       render(<SessionProgressDetails overallPercent={10} currentStep="DownloadImage" steps={[]} driverPin={driverPin} setupProfile={{ profileId: 'p', name: 'Lab', version: 1 }} />);
 
       const labels = screen.getAllByRole('listitem').map(li => li.querySelector('p')?.textContent);
       expect(labels.indexOf('Install drivers')).toBe(labels.indexOf('Apply image') + 1);
       expect(labels.indexOf('Prepare setup')).toBe(labels.indexOf('Install drivers') + 1);
-      expect(screen.getByText('Driver set: HP EliteBook 840 G11, Windows 11 24H2, set 7')).toBeTruthy();
+      expect(openDetails()['Driver set']).toEqual(['HP EliteBook 840 G11, Windows 11 24H2, set 7']);
     });
 
     it('is not shown for a session without a driver pin', () => {
@@ -292,6 +306,7 @@ describe('Portal frontend: session progress details', () => {
 
       expect(screen.getByText('No onboarded model matches this device (baseboard 8D41).')).toBeTruthy();
       expect(screen.getByText('!')).toBeTruthy();
+      expect(openDetails()['Driver set']).toEqual(['No driver set']);
     });
 
     it('summarises outcomes and lists failures first with version and origin', async () => {
@@ -332,14 +347,16 @@ describe('Portal frontend: session progress details', () => {
     it('names who chose the driver set manually', () => {
       render(<SessionProgressDetails overallPercent={10} currentStep={null} steps={[]} driverPin={{ ...driverPin, driverChosenManually: true, driverChosenBy: 'olle@contoso.com' }} />);
 
-      expect(screen.getByText('Chosen manually by olle@contoso.com')).toBeTruthy();
+      expect(openDetails()['Driver set']).toEqual(['HP EliteBook 840 G11, Windows 11 24H2, set 7', 'Chosen manually by olle@contoso.com']);
     });
 
     it('says when an earlier release\'s set was used because the image\'s release has none yet', () => {
       render(<SessionProgressDetails overallPercent={10} currentStep={null} steps={[]} driverPin={{ ...driverPin, driverFallbackFrom: 'Windows11_26H2' }} />);
 
-      expect(screen.getByText('Driver set: HP EliteBook 840 G11, Windows 11 24H2, set 7')).toBeTruthy();
-      expect(screen.getByText('This model has no driver set for Windows 11 26H2 yet, so its Windows 11 24H2 set is used.')).toBeTruthy();
+      expect(openDetails()['Driver set']).toEqual([
+        'HP EliteBook 840 G11, Windows 11 24H2, set 7',
+        'This model has no driver set for Windows 11 26H2 yet, so its Windows 11 24H2 set is used.',
+      ]);
     });
 
     it('says how many files came from the USB drive, and marks those items', async () => {
@@ -381,6 +398,71 @@ describe('Portal frontend: session progress details', () => {
 
       expect(await screen.findByText('Second session driver')).toBeTruthy();
       expect(screen.queryByText('First session driver')).toBeNull();
+    });
+  });
+
+  describe('Details', () => {
+    const driverPin = { driverModelName: 'HP EliteBook 840 G11', driverRelease: 'Windows11_24H2', driverSetVersion: 7, driverSkipReason: null, driverMatchKey: '8C26', driverChosenManually: false, driverChosenBy: null, firmwareVersion: '01.04.00', firmwareInstalledVersion: '01.02.03' };
+    const setupProfile = { profileId: 'p1', name: 'Stockholm', version: 2 };
+    const downloading = [{ stepName: 'DownloadImage', status: 'InProgress', stepProgressPercent: 30, startedAt: new Date().toISOString() }];
+
+    it('keeps what the session uses collapsed until opened, in pipeline order', () => {
+      render(<SessionProgressDetails overallPercent={20} currentStep="DownloadImage" steps={downloading} driverPin={driverPin} setupProfile={setupProfile} osImageName="Windows 11 Enterprise (26100.1742) · x64" />);
+
+      const toggle = screen.getByRole('button', { name: 'Details' });
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByText('Stockholm, version 2')).toBeNull();
+
+      const details = openDetails();
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(Object.keys(details)).toEqual(['OS image', 'Driver set', 'Setup profile', 'BIOS']);
+      expect(details).toEqual({
+        'OS image': ['Windows 11 Enterprise (26100.1742) · x64'],
+        'Driver set': ['HP EliteBook 840 G11, Windows 11 24H2, set 7'],
+        'Setup profile': ['Stockholm, version 2'],
+        BIOS: ['01.02.03 to 01.04.00'],
+      });
+
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByText('Stockholm, version 2')).toBeNull();
+    });
+
+    it('gives a step a card only once it has run, named after the step', () => {
+      const { rerender } = render(<SessionProgressDetails overallPercent={20} currentStep="DownloadImage" steps={downloading} driverPin={driverPin} setupProfile={setupProfile} />);
+
+      // Before they run, only the rail names these steps.
+      expect(screen.getAllByText('Install drivers')).toHaveLength(1);
+      expect(screen.getAllByText('Prepare setup')).toHaveLength(1);
+      expect(screen.getAllByText('Update firmware')).toHaveLength(1);
+
+      const done = { status: 'Completed', startedAt: '2026-09-11T08:00:00.000Z', completedAt: '2026-09-11T08:00:30.000Z' };
+      rerender(
+        <SessionProgressDetails
+          overallPercent={100}
+          currentStep={null}
+          steps={[
+            { stepName: 'InstallDrivers', ...done, itemCounts: [{ kind: 'DriverComponent', outcome: 'Succeeded', count: 12 }] },
+            { stepName: 'PrepareSetup', ...done, itemCounts: [{ kind: 'RegistryValue', outcome: 'Succeeded', count: 3 }] },
+            { stepName: 'UpdateFirmware', ...done, statusNote: 'Staged. The BIOS updates at the next restart.' },
+          ]}
+          driverPin={driverPin}
+          setupProfile={setupProfile}
+        />,
+      );
+
+      expect(screen.getAllByText('Install drivers')).toHaveLength(2);
+      expect(screen.getAllByText('Prepare setup')).toHaveLength(2);
+      expect(screen.getAllByText('Update firmware')).toHaveLength(2);
+      expect(screen.getByText('Staged. The BIOS updates at the next restart.')).toBeTruthy();
+    });
+
+    it('skips a card for a step that ran with nothing to report', () => {
+      const done = { status: 'Completed', startedAt: '2026-09-11T08:00:00.000Z', completedAt: '2026-09-11T08:00:30.000Z' };
+      render(<SessionProgressDetails overallPercent={100} currentStep={null} steps={[{ stepName: 'PrepareSetup', ...done }, { stepName: 'UpdateFirmware', ...done }]} driverPin={driverPin} setupProfile={setupProfile} />);
+
+      expect(screen.getAllByText('Prepare setup')).toHaveLength(1);
+      expect(screen.getAllByText('Update firmware')).toHaveLength(1);
     });
   });
 });

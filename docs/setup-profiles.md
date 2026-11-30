@@ -39,10 +39,9 @@ Deleting a location removes it from the profile that targets it, and the change 
 profile's history. When the location is the profile's only location, the delete is refused: add
 another location to the profile, or delete the profile, then try again.
 
-The Start imaging overlay on the **Devices** page lists which profile each group of selected
-devices will get, for example "3 devices: Stockholm and Gothenburg" or "1 device started from media
-without a location: Nordics standard". Check it to catch media prepared for the wrong location
-before the disk is wiped.
+Each device gets the profile of the location on its USB media, which the **Location** column of
+Coupled Devices on the **Devices** page shows. Check it to catch media prepared for the wrong
+location before you start imaging.
 
 ---
 
@@ -251,14 +250,17 @@ device's network connection." and the profile's failure handling decides the res
    removed.
 4. Writes the answer file.
 
-The deployment timeline shows the step with the profile name and version, a summary of what was
+Once the step has run, the deployment timeline shows a Prepare setup card with a summary of what was
 written, run and queued, for example "2 Offline scripts succeeded" or "1 script and 5 driver
 installers queued for Specialize", and every item under **Show details**. Failed items are listed
-first.
+first. The profile name and version are under the timeline's **Details**.
 
 **Specialize.** In the specialize pass the setup runner checks each staged file against
 the manifest's SHA-256, runs the driver installers and scripts in order with their timeouts and
-the restart guard, logs every item, then deletes `C:\Windows\Setup\CloudImaging`. The log stays at
+the restart guard, logs every item, then deletes `C:\Windows\Setup\CloudImaging`. Meanwhile a
+panel over the Windows setup screen lists every item: the running one counts its time, a finished
+one keeps the time it took, and a failed one says Failed. Large vendor installers, such as a
+graphics driver with its control panel app, can run for several minutes. The log stays at
 `C:\Windows\Logs\CloudImaging\SetupRunner.log`, one line per item:
 
 ```text

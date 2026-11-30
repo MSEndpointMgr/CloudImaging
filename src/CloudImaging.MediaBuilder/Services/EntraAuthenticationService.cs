@@ -31,7 +31,8 @@ public sealed partial class EntraAuthenticationService
 
     /// <summary>
     /// True when the signed-in user holds the <c>CloudImaging.Administrator</c> app role itself.
-    /// Diagnostics only: no gate reads it, gates use the capabilities below.
+    /// No gate reads it: it names the role in the shell's footer and picks Home's advice, since
+    /// only Administrators can renew the boot media certificate in Portal Configuration.
     /// </summary>
     public bool IsAdministrator => AssignedRoles.Contains(MediaBuilderRoles.Administrator, StringComparer.Ordinal);
 

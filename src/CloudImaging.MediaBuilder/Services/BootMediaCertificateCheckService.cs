@@ -21,6 +21,11 @@ public enum BootMediaCertificateStatus
     CheckFailed,
 }
 
+/// <summary>Outcome of a boot media certificate check.</summary>
+/// <param name="Status">Whether an active certificate is configured, or why that is unknown.</param>
+/// <param name="ExpiresAt">When the active certificate expires; null when none is configured or the portal reports no date.</param>
+public sealed record BootMediaCertificateCheckResult(BootMediaCertificateStatus Status, DateTimeOffset? ExpiresAt = null);
+
 /// <summary>
 /// Checks whether an active boot media certificate is configured in the Cloud Imaging Portal,
 /// via GET /api/bootmedia/certificate/metadata (T151, FR-050a). Generating a boot image
@@ -46,24 +51,24 @@ public sealed partial class BootMediaCertificateCheckService
     /// never tells the user to create a certificate when the real problem is that the Operator
     /// API refused the call.
     /// </summary>
-    public async Task<BootMediaCertificateStatus> CheckAsync(CancellationToken ct = default)
+    public async Task<BootMediaCertificateCheckResult> CheckAsync(CancellationToken ct = default)
     {
         try
         {
             var metadata = await _operatorApiClient.GetBootMediaCertMetadataAsync(ct);
             return metadata is { IsActive: true }
-                ? BootMediaCertificateStatus.Configured
-                : BootMediaCertificateStatus.NotConfigured;
+                ? new BootMediaCertificateCheckResult(BootMediaCertificateStatus.Configured, metadata.ExpiresAt)
+                : new BootMediaCertificateCheckResult(BootMediaCertificateStatus.NotConfigured);
         }
         catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
         {
             LogAccessDenied(_logger, (int)ex.StatusCode.Value, ex);
-            return BootMediaCertificateStatus.AccessDenied;
+            return new BootMediaCertificateCheckResult(BootMediaCertificateStatus.AccessDenied);
         }
         catch (Exception ex)
         {
             LogCheckFailed(_logger, ex);
-            return BootMediaCertificateStatus.CheckFailed;
+            return new BootMediaCertificateCheckResult(BootMediaCertificateStatus.CheckFailed);
         }
     }
 

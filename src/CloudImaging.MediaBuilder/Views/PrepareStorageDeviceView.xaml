@@ -16,7 +16,7 @@
         the full available width (no MaxWidth), and the footer is the same bordered
         action-panel + right-aligned button pattern used throughout the app.
     -->
-    <Grid Margin="40,32">
+    <Grid Margin="28,0,28,32">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -27,7 +27,9 @@
                    Style="{StaticResource TitleTextBlockStyle}"
                    Margin="0,0,0,24" />
 
-        <ScrollViewer x:Name="ContentScrollViewer" Grid.Row="1" VerticalScrollBarVisibility="Auto" Focusable="False">
+        <!-- Reaches into the page margin so its scroll bar sits just right of the cards instead of on top of them. -->
+        <ScrollViewer x:Name="ContentScrollViewer" Grid.Row="1" VerticalScrollBarVisibility="Auto" Focusable="False"
+                      Margin="0,0,-18,0" Padding="0,0,18,0">
         <StackPanel>
 
             <!-- Published boot image -->
@@ -242,19 +244,20 @@
                                             <DataTemplate>
                                                 <Grid Margin="0,2">
                                                     <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="Auto" />
                                                         <ColumnDefinition Width="*" />
                                                         <ColumnDefinition Width="Auto" />
                                                     </Grid.ColumnDefinitions>
+                                                    <!-- Labels as the CheckBox content: the same gap a RadioButton label has, and clicking them toggles the set. -->
                                                     <CheckBox Grid.Column="0" IsChecked="{Binding IsSelected}" VerticalAlignment="Center"
-                                                              AutomationProperties.Name="{Binding ModelName}" />
-                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="4,0,12,0">
-                                                        <TextBlock Text="{Binding ModelName}" Style="{StaticResource BodyTextBlockStyle}" TextTrimming="CharacterEllipsis" />
-                                                        <TextBlock Text="{Binding ReleaseName}" Style="{StaticResource CaptionTextBlockStyle}"
-                                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                                    </StackPanel>
-                                                    <TextBlock Grid.Column="2" Text="{Binding SizeText}" Style="{StaticResource BodyTextBlockStyle}"
-                                                               VerticalAlignment="Center" />
+                                                              AutomationProperties.Name="{Binding ModelName}">
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding ModelName}" Style="{StaticResource BodyTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Text="{Binding ReleaseName}" Style="{StaticResource CaptionTextBlockStyle}"
+                                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                                        </StackPanel>
+                                                    </CheckBox>
+                                                    <TextBlock Grid.Column="1" Text="{Binding SizeText}" Style="{StaticResource BodyTextBlockStyle}"
+                                                               VerticalAlignment="Center" Margin="12,0,0,0" />
                                                 </Grid>
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
@@ -282,14 +285,6 @@
                                 Margin="0,12,0,0"
                                 Visibility="{Binding DriverSets.DoesNotFit, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
-            </ui:Card>
-
-            <!-- Destructive confirmation -->
-            <ui:Card Margin="0,0,0,16" Padding="16,14"
-                     Visibility="{Binding PrepareAsUsb, Converter={StaticResource BoolToVisibility}}">
-                <CheckBox IsChecked="{Binding ConfirmErase}"
-                          IsEnabled="{Binding IsFormEnabled}"
-                          Content="I understand that ALL data on the selected USB device will be permanently erased." />
             </ui:Card>
 
             <!-- ISO output path -->
@@ -326,14 +321,102 @@
                 </StackPanel>
             </ui:Card>
 
-            <!-- Progress -->
+            <!-- Progress: the step, the part of it in progress, and where each chosen driver set is. -->
             <ui:Card Margin="0,0,0,16" Padding="20"
                      Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}">
                 <StackPanel>
-                    <TextBlock Text="{Binding ProgressMessage}"
-                               Style="{StaticResource BodyStrongTextBlockStyle}"
-                               Margin="0,0,0,8" />
-                    <ProgressBar Value="{Binding ProgressPercent, Mode=OneWay}" Minimum="0" Maximum="100" Height="4" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{Binding ProgressMessage}"
+                                   Style="{StaticResource BodyStrongTextBlockStyle}"
+                                   TextTrimming="CharacterEllipsis" />
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding ProgressAmount}"
+                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                   VerticalAlignment="Center"
+                                   Margin="16,0,0,0" />
+                    </Grid>
+                    <TextBlock Text="{Binding ProgressDetail}"
+                               Style="{StaticResource CaptionTextBlockStyle}"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               TextTrimming="CharacterEllipsis"
+                               Margin="0,2,0,0"
+                               Visibility="{Binding HasProgressDetail, Converter={StaticResource BoolToVisibility}}" />
+                    <ProgressBar Value="{Binding ProgressPercent, Mode=OneWay}" Minimum="0" Maximum="100" Height="4" Margin="0,8,0,0" />
+                    <Border Margin="0,16,0,0" Padding="0,8,0,0"
+                            BorderThickness="0,1,0,0"
+                            BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                            Visibility="{Binding HasDriverSetRows, Converter={StaticResource BoolToVisibility}}">
+                        <ItemsControl ItemsSource="{Binding DriverSetRows}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <!-- Same status circles as the Generate Boot Image steps; only Copied is filled. -->
+                                    <Grid Margin="0,4">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Ellipse Width="14" Height="14" StrokeThickness="2" Margin="0,0,12,0" VerticalAlignment="Center">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Stroke" Value="{DynamicResource TextFillColorTertiaryBrush}" />
+                                                    <Setter Property="Fill" Value="Transparent" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding State}" Value="Downloading">
+                                                            <Setter Property="Stroke" Value="{DynamicResource SystemAccentColorBrush}" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding State}" Value="Copying">
+                                                            <Setter Property="Stroke" Value="{DynamicResource SystemAccentColorBrush}" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding State}" Value="Downloaded">
+                                                            <Setter Property="Stroke" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding State}" Value="Copied">
+                                                            <Setter Property="Stroke" Value="{DynamicResource SystemFillColorSuccessBrush}" />
+                                                            <Setter Property="Fill" Value="{DynamicResource SystemFillColorSuccessBrush}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding ModelName}" Style="{StaticResource BodyTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding ReleaseName}" Style="{StaticResource CaptionTextBlockStyle}"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="2" Text="{Binding StatusText}" VerticalAlignment="Center" Margin="12,0,0,0">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
+                                                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorTertiaryBrush}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding State}" Value="Downloading">
+                                                            <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding State}" Value="Copying">
+                                                            <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding State}" Value="Downloaded">
+                                                            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding State}" Value="Copied">
+                                                            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </Border>
                 </StackPanel>
             </ui:Card>
 
@@ -388,13 +471,13 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
+                    <!-- Names the target, so the selected USB device never has to be checked further up the page. -->
                     <TextBlock Grid.Column="0"
-                               Text="{Binding PrepareDescription}"
                                Style="{StaticResource CaptionTextBlockStyle}"
                                Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                                TextWrapping="Wrap"
                                VerticalAlignment="Center"
-                               Margin="0,0,16,0" />
+                               Margin="0,0,16,0"><Run Text="{Binding FooterLead, Mode=OneWay}" /><Run Text="{Binding FooterTarget, Mode=OneWay}" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" /><Run Text="{Binding FooterTail, Mode=OneWay}" /></TextBlock>
 
                     <ui:Button Grid.Column="1" Content="{Binding PrepareButtonLabel}"
                                Appearance="Primary"
@@ -411,5 +494,88 @@
             Closing it resets the workflow so the next USB device can be prepared immediately.
         -->
         <views:OperationResultDialog Grid.Row="0" Grid.RowSpan="3" />
+
+        <!--
+            Erase confirmation (FR-055): same card as OperationResultDialog with a caution strip, over a dimmed
+            page. Names the USB device and lists what it gets; it closes when the selected device changes.
+        -->
+        <Grid Grid.Row="0" Grid.RowSpan="3" Background="#66000000"
+              Visibility="{Binding IsConfirmingErase, Converter={StaticResource BoolToVisibility}}">
+            <Border MaxWidth="480" Margin="24"
+                    CornerRadius="8"
+                    Background="{DynamicResource SolidBackgroundFillColorBaseBrush}"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Grid MinWidth="400">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="4" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <Border Grid.Row="0" CornerRadius="8,8,0,0" Background="{DynamicResource SystemFillColorCautionBrush}" />
+
+                    <StackPanel Grid.Row="1" Margin="24,18,24,18">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <ui:SymbolIcon Grid.Column="0" Symbol="Warning24" FontSize="20" Margin="0,4,8,0"
+                                           Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                           VerticalAlignment="Top" />
+                            <TextBlock Grid.Column="1" Text="{Binding EraseTitle}" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+                        </Grid>
+                        <TextBlock Text="{Binding EraseMessage}"
+                                   Style="{StaticResource BodyTextBlockStyle}"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                   TextWrapping="Wrap"
+                                   Margin="0,8,0,0" />
+                        <TextBlock Text="It then gets"
+                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                   Margin="0,12,0,4" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <TextBlock Grid.Row="0" Grid.Column="0" Text="Boot image" Margin="0,0,16,6"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding EraseBootImage}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                            <TextBlock Grid.Row="1" Grid.Column="0" Text="Driver sets" Margin="0,0,16,6"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding EraseDriverSets}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="Location" Margin="0,0,16,0"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding EraseLocation}" TextWrapping="Wrap" />
+                        </Grid>
+                    </StackPanel>
+
+                    <Border Grid.Row="2"
+                            BorderThickness="0,1,0,0"
+                            BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                            Padding="24,16">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <ui:Button Content="Cancel"
+                                       Appearance="Secondary"
+                                       Style="{StaticResource AppButtonStyle}"
+                                       Margin="0,0,8,0"
+                                       Command="{Binding CancelEraseCommand}" />
+                            <ui:Button Content="Erase and prepare"
+                                       Appearance="Primary"
+                                       Style="{StaticResource AppButtonStyle}"
+                                       Command="{Binding EraseAndPrepareCommand}" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </Border>
+        </Grid>
     </Grid>
 </UserControl>

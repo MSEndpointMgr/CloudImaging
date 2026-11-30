@@ -18,8 +18,7 @@ import { RelativeTime } from '../components/ui/relative-time.tsx';
 import { Tooltip } from '../components/ui/tooltip.tsx';
 import { RowToggle, RowToggleHead } from '../components/ui/row-toggle.tsx';
 import { ConfirmImpactDialog, type ConfirmImpactCopy } from '../components/ConfirmImpactDialog.tsx';
-import { StartImagingProfileLines } from '../components/setup-profiles/StartImagingProfileLines.tsx';
-import { DriverSetCell, StartImagingDriverLines } from '../components/drivers/DriverSetCell.tsx';
+import { DriverSetCell } from '../components/drivers/DriverSetCell.tsx';
 import { choiceFor, fetchModels, useDriverAssignmentPreview } from '../lib/drivers.ts';
 import { SessionDetailsPanel, type SessionHardware } from '../components/SessionDetailsPanel.tsx';
 import { SessionProgressDetails } from '../components/SessionProgressDetails.tsx';
@@ -211,7 +210,7 @@ function PasscodeCouplingCell({ onCoupled }: { onCoupled: () => void }): React.R
 
 function SessionsPageImpl(): React.ReactElement {
   const { notify } = useToast();
-  const { isAdministrator, canViewSetupProfiles, canUseImaging, canManageDrivers } = useAuth();
+  const { isAdministrator, canUseImaging, canManageDrivers } = useAuth();
   const { preferredLocationId, preferredLocationName } = useUserPreferences();
   const [sessions, setSessions]         = useState<Session[]>([]);
   // Active pre-flight overrides, and whether pre-flight authorization is on at all. Both come from
@@ -402,6 +401,7 @@ function SessionsPageImpl(): React.ReactElement {
   // An image can only go to devices of its own architecture (Imaging Core rejects anything else),
   // so a mixed batch is imaged one architecture at a time.
   const pickerImages = useMemo(() => assignableImages(images, coupled), [images, coupled]);
+  const imageLabels = useMemo(() => new Map(images.map(i => [i.imageId, imageOptionLabel(i)])), [images]);
   const targetSessions = useMemo(
     () => compatibleSessions(coupled, images.find(i => i.imageId === selectedImageId)),
     [coupled, images, selectedImageId]);
@@ -1049,6 +1049,7 @@ function SessionsPageImpl(): React.ReactElement {
                         sessionId={s.sessionId}
                         setupProfile={s.setupProfile}
                         driverPin={s}
+                        osImageName={s.assignedOsImageId ? imageLabels.get(s.assignedOsImageId) : null}
                         terminal={Boolean(s.terminalAt)}
                       />
                     </TableCell>
@@ -1147,6 +1148,7 @@ function SessionsPageImpl(): React.ReactElement {
                             sessionId={s.sessionId}
                             setupProfile={s.setupProfile}
                             driverPin={s}
+                            osImageName={s.assignedOsImageId ? imageLabels.get(s.assignedOsImageId) : null}
                             terminal={Boolean(s.terminalAt)}
                           />
                         </TableCell>
@@ -1247,6 +1249,7 @@ function SessionsPageImpl(): React.ReactElement {
                           sessionId={s.sessionId}
                           setupProfile={s.setupProfile}
                           driverPin={s}
+                          osImageName={s.assignedOsImageId ? imageLabels.get(s.assignedOsImageId) : null}
                           terminal={Boolean(s.terminalAt)}
                         />
                       </TableCell>
@@ -1427,12 +1430,6 @@ function SessionsPageImpl(): React.ReactElement {
           onCancel={() => setPendingBulkAssign(false)}
           onConfirm={() => { void handleStartImaging(); }}
           titleId="bulk-assign-confirm-title"
-          details={(canViewSetupProfiles || (showDriverColumn && driverPreview.preview)) ? (
-            <div className="space-y-3">
-              {canViewSetupProfiles && <StartImagingProfileLines sessions={targetSessions} />}
-              {showDriverColumn && driverPreview.preview && <StartImagingDriverLines sessionIds={targetIds} preview={driverPreview.preview} choices={driverChoices} />}
-            </div>
-          ) : undefined}
         />
       )}
     </div>

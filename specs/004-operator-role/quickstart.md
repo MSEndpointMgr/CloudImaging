@@ -159,10 +159,10 @@ report from the Autopilot page.
 |---|---|---|
 | `ci-admin` | Generate Boot Image available (ADK and certificate present) | Production and pre-production |
 | `ci-ops` | Generate Boot Image available (ADK and certificate present) | Production and pre-production |
-| `ci-ops` on a workstation without the ADK | ADK reason, not a role reason | Production and pre-production |
-| `ci-ops` with no active certificate in the Portal | Certificate reason; generation blocked | Production and pre-production |
-| `ci-tech` | Restricted by role, names Operator or Administrator | Production only |
-| user with no Media Builder role | No-role banner naming Technician, Operator or Administrator; both tiles blocked | n/a |
+| `ci-ops` on a workstation without the ADK | Generate Boot Image dimmed with `Needs the Windows ADK`; the Windows ADK row in Status offers the download | Production and pre-production |
+| `ci-ops` with no active certificate in the Portal | Generate Boot Image dimmed with `Needs a boot media certificate`; the certificate row says to ask an administrator | Production and pre-production |
+| `ci-tech` | Generate Boot Image not shown, on Home or in the navigation | Production only |
+| user with no Media Builder role | Only Home, explaining which role to ask for; no workflow in the navigation | n/a |
 
 Then, as `ci-ops`: generate a boot image, upload it on the Portal's Boot Images page, prepare a test
 USB with it while pre-production, promote it. As `ci-ops-mbonly`, the Portal upload is refused.

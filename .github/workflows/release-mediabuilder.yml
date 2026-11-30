@@ -6,6 +6,8 @@ name: GitHub Release - Media Builder Package & Publish
 # for Intune/ConfigMgr deployment (see docs/setup-instructions.md "Deploying the
 # Media Builder with Intune"). Nothing auto-downloads either artifact, so this
 # stream has no moving "latest" alias (unlike release-client.yml).
+# A manual run with dry_run set simulates a release: it builds, checks and packages as usual, but
+# creates no tag or release, and keeps the packages as an artifact of the run.
 
 on:
   push:
@@ -17,8 +19,12 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Version or tag to package (e.g. 1.0.0, v1.0.0 or mse-ci-mediabuilder-v1.0.0). Defaults to the latest matching tag if blank. Created automatically at the current commit if it does not exist yet.'
+        description: 'Version or tag to package (e.g. 1.0.0, v1.0.0 or mse-ci-mediabuilder-v1.0.0). Defaults to the latest matching tag if blank. Created automatically at the current commit if it does not exist yet, except on a dry run.'
         required: false
+      dry_run:
+        description: 'Dry run: build, check and package this version, but create no tag or release. The packages are kept as an artifact of the run for 7 days.'
+        type: boolean
+        default: false
 
 env:
   DOTNET_VERSION: '10.0.x'
@@ -47,6 +53,7 @@ jobs:
           # script body: a ref or input containing quotes would otherwise be executed as
           # PowerShell.
           INPUT_TAG: ${{ inputs.tag_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
           REF_NAME: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
         run: |
@@ -59,6 +66,12 @@ jobs:
           # full tag is an easy way to burn a five-minute CI run on a typo, and the prefix is fixed
           # per workflow anyway, so there is nothing to disambiguate.
           $requested = "$env:INPUT_TAG".Trim()
+          # A dry run rehearses one specific upcoming release, so falling back to the latest tag
+          # would only rebuild a release that already shipped.
+          $dryRun = $env:DRY_RUN -eq 'true'
+          if ($dryRun -and -not $requested) {
+            throw "A dry run needs the version to simulate in the tag_name input, for example '1.0.0'."
+          }
           $tag = switch -Regex ($requested) {
             '^$'            { '' }
             "^$prefix"      { $requested }
@@ -81,16 +94,26 @@ jobs:
           Copy-Item -LiteralPath $notesPath -Destination "$env:RUNNER_TEMP/release-notes.md"
           # Fully qualified: a stray branch-named tag would otherwise make a bare name ambiguous.
           git rev-parse -q --verify "refs/tags/$tag" > $null
-          if ($LASTEXITCODE -ne 0) {
+          $tagExists = $LASTEXITCODE -eq 0
+          if (-not $tagExists) {
             # A tag-triggered run's tag always exists (it's what triggered the push event) -- this
             # branch is only reachable on a workflow_dispatch run, where it's fine to mint the tag
             # the caller asked for on the commit they dispatched from.
             if ($env:REF_TYPE -eq 'tag') {
               throw "Tag '$tag' does not exist even though this run was triggered by a tag push."
             }
-            Write-Host "Tag '$tag' does not exist yet -- creating it at $env:GITHUB_SHA."
-            git tag $tag $env:GITHUB_SHA
-            git push origin $tag
+            if ($dryRun) {
+              # The dispatched commit is what the real release would tag, so it is built as is.
+              Write-Host "Dry run: tag '$tag' does not exist, so $env:GITHUB_SHA is built without creating it."
+              # The failed lookup above would otherwise become this step's exit code.
+              $global:LASTEXITCODE = 0
+            }
+            else {
+              Write-Host "Tag '$tag' does not exist yet -- creating it at $env:GITHUB_SHA."
+              git tag $tag $env:GITHUB_SHA
+              git push origin $tag
+              $tagExists = $true
+            }
           }
           # A pre-release tag has a '-suffix' after the numeric version (e.g. -beta.1); the
           # 'mse-ci-mediabuilder-' prefix itself contains hyphens, so a naive contains('-') is always true.
@@ -99,11 +122,18 @@ jobs:
           # leading 'v' and ignores anything after the third field, so a pre-release suffix is dropped
           # (which is why the MSI is built with AllowSameVersionUpgrades, see the .wixproj).
           $msiVersion = ($version -replace '^v', '') -replace '-.*$', ''
+          # Reported by a dry run as the commit that was built.
+          $sha = if ($tagExists) { git rev-parse "refs/tags/$tag^{commit}" } else { $env:GITHUB_SHA }
           "tag=$tag"                 | Out-File $env:GITHUB_OUTPUT -Append
+          "sha=$sha"                 | Out-File $env:GITHUB_OUTPUT -Append
           "stable=$($stable.ToString().ToLower())" | Out-File $env:GITHUB_OUTPUT -Append
           "version=$version"         | Out-File $env:GITHUB_OUTPUT -Append
           "msi_version=$msiVersion"  | Out-File $env:GITHUB_OUTPUT -Append
-          Write-Host "Release tag: $tag (stable: $stable, MSI ProductVersion: $msiVersion)"
+          "dry_run=$($dryRun.ToString().ToLower())" | Out-File $env:GITHUB_OUTPUT -Append
+          # A tag-triggered run already has the tag's code, and a dry run without a tag builds the
+          # dispatched commit.
+          "checkout=$(($tagExists -and $env:REF_TYPE -ne 'tag').ToString().ToLower())" | Out-File $env:GITHUB_OUTPUT -Append
+          Write-Host "Release tag: $tag (stable: $stable, MSI ProductVersion: $msiVersion, dry run: $dryRun)"
 
       # `Check out the resolved tag` below replaces the working tree with the tag's code, and
       # tags cut before this gate existed have no .github/scripts directory at all, so the gate
@@ -118,7 +148,7 @@ jobs:
       # rather than the tag being packaged. Without this the release would carry the tag's name and
       # the branch's code. Safe to interpolate: the tag was validated against a strict pattern above.
       - name: Check out the resolved tag
-        if: github.ref_type != 'tag'
+        if: steps.tag.outputs.checkout == 'true'
         run: git checkout --detach "refs/tags/${{ steps.tag.outputs.tag }}"
 
       # CloudImaging.MediaBuilder.csproj has no <RuntimeIdentifiers>, so a plain solution restore
@@ -167,6 +197,7 @@ jobs:
           $lines | Out-File "release-artifacts/SHA256SUMS"
 
       - name: Create GitHub Release
+        if: steps.tag.outputs.dry_run != 'true'
         uses: softprops/action-gh-release@v3
         with:
           tag_name:  ${{ steps.tag.outputs.tag }}
@@ -179,3 +210,36 @@ jobs:
             release-artifacts/SHA256SUMS
           draft: false
           prerelease: ${{ steps.tag.outputs.stable != 'true' }}
+
+      # ── Dry run: keep what would have been published ─────────────────────────
+      # Nothing was published, so the packages stay with the run for inspection instead.
+      - name: Keep the dry run's packages
+        if: steps.tag.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: cloud-imaging-mediabuilder-${{ steps.tag.outputs.version }}-dry-run
+          path: release-artifacts/
+          if-no-files-found: error
+          retention-days: 7
+          # The zip and the MSI are compressed already.
+          compression-level: 0
+
+      # Safe to interpolate: the tag and versions were validated above, and the commit came from git.
+      - name: Summarise the dry run
+        if: steps.tag.outputs.dry_run == 'true'
+        run: |
+          $summary = @(
+            "## Dry run of ${{ steps.tag.outputs.tag }}"
+            ""
+            "Nothing was published: no tag and no GitHub Release."
+            ""
+            "- Commit built: ``${{ steps.tag.outputs.sha }}``"
+            "- Release type: $(if ('${{ steps.tag.outputs.stable }}' -eq 'true') { 'stable' } else { 'pre-release' }), MSI ProductVersion ${{ steps.tag.outputs.msi_version }}"
+            "- Release notes: ``.github/release-notes/mediabuilder/${{ steps.tag.outputs.version }}.md``"
+            "- Packages: artifact ``cloud-imaging-mediabuilder-${{ steps.tag.outputs.version }}-dry-run``, kept for 7 days"
+            ""
+            "| Asset | SHA-256 |"
+            "|---|---|"
+          )
+          $summary += Get-Content release-artifacts/SHA256SUMS | ForEach-Object { $hash, $name = $_ -split '\s+', 2; "| $name | ``$hash`` |" }
+          $summary | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

@@ -3,335 +3,234 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
     <!--
-        FR-051: Media Builder OperationSelectionView (the shell's "Home" content).
-        Two operation tiles: Generate Boot Image and Prepare USB Device. A single tap
-        navigates directly to the section (FR-050a: Generate Boot Image is disabled up
-        front, not just warned about after selection, when the ADK is missing).
+        FR-051: Home. A next step for the USB device, the tasks the signed-in role can use and the checks
+        behind them. What the role can't use is hidden (FR-050b); a prerequisite that blocks a task it can
+        use dims that task, and its Status row has the fix (FR-050a).
     -->
-    <Grid Margin="28,16,28,28" VerticalAlignment="Top" HorizontalAlignment="Left" MaxWidth="640">
+    <UserControl.Resources>
+        <!-- Rows shared by All tasks and Status, stacked 4 px apart -->
+        <Style x:Key="HomeRowStyle" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="20,12,16,12" />
+            <Setter Property="MinHeight" Value="64" />
+            <Setter Property="Margin" Value="0,0,0,4" />
+        </Style>
+        <Style x:Key="SectionHeadingStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+            <Setter Property="Margin" Value="0,24,0,8" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid Margin="28,0,28,28">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="20" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="16" />
-            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <StackPanel Grid.Row="0">
-            <TextBlock Text="Cloud Imaging Media Builder"
-                       Style="{StaticResource TitleLargeTextBlockStyle}" />
-            <TextBlock Text="Create WinPE boot images and prepare USB devices for cloud-driven Windows imaging."
+        <StackPanel Grid.Row="0" Margin="0,0,0,24">
+            <TextBlock Text="Media Builder" Style="{StaticResource TitleTextBlockStyle}" />
+            <TextBlock Text="{Binding Subtitle}"
                        Style="{StaticResource BodyTextBlockStyle}"
                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                       Margin="0,4,0,0" />
+                       TextWrapping="Wrap"
+                       Margin="0,4,0,0"
+                       Visibility="{Binding HasSubtitle, Converter={StaticResource BoolToVisibility}}" />
         </StackPanel>
 
-        <!-- Operation tiles -->
-        <UniformGrid Grid.Row="2" Columns="2">
+        <!-- Reaches into the page margin so its scroll bar sits just right of the cards instead of on top of them. -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Focusable="False"
+                      Margin="0,0,-18,0" Padding="0,0,18,0">
+            <StackPanel>
 
-            <!-- Generate Boot Image: disabled up front when the ADK is missing (FR-050a) or the
-                 signed-in user lacks the Operator or Administrator role (FR-050b) -->
-            <Border Margin="0,0,14,0" Padding="20" CornerRadius="8" Cursor="Hand"
-                    IsEnabled="{Binding IsGenerateBootImageAvailable}"
-                    ToolTipService.ShowOnDisabled="True"
-                    ToolTip="{Binding GenerateBootImageUnavailableReason}">
-                <Border.Style>
-                    <Style TargetType="Border">
-                        <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
-                        <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
-                        <Setter Property="BorderThickness" Value="1" />
-                        <Style.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}" />
-                                <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorSecondaryBrush}" />
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Opacity" Value="0.55" />
-                                <Setter Property="Cursor" Value="Arrow" />
-                            </Trigger>
-                        </Style.Triggers>
-                    </Style>
-                </Border.Style>
-                <Border.InputBindings>
-                    <MouseBinding MouseAction="LeftClick"
-                                  Command="{Binding NavigateCommand}"
-                                  CommandParameter="GenerateBootImage" />
-                </Border.InputBindings>
-                <StackPanel>
-                    <Grid Width="40" Height="40" HorizontalAlignment="Left" Margin="0,0,0,10">
-                        <Border CornerRadius="8" Background="{DynamicResource SystemAccentColorBrush}" Opacity="0.15" />
-                        <ui:SymbolIcon Symbol="Power24" FontSize="22"
-                                       Foreground="{DynamicResource SystemAccentColorBrush}"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <!-- No role: nothing to show but how to get one -->
+                <Border Padding="20" CornerRadius="8" BorderThickness="1"
+                        Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                        BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
+                        Visibility="{Binding HasNoRole, Converter={StaticResource BoolToVisibility}}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="48" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid Grid.Column="0" Width="48" Height="48" VerticalAlignment="Center">
+                            <Border CornerRadius="8" Background="{DynamicResource SystemFillColorCautionBrush}" Opacity="0.15" />
+                            <ui:SymbolIcon Symbol="LockClosed24" FontSize="24"
+                                           Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                        <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="No Cloud Imaging role assigned" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+                            <TextBlock Text="Ask your Cloud Imaging administrator for the Technician role to prepare USB devices, or the Operator role to also generate boot images."
+                                       Style="{StaticResource BodyTextBlockStyle}"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,2,0,0" />
+                        </StackPanel>
                     </Grid>
-                    <TextBlock Text="Generate Boot Image"
-                               Style="{StaticResource SubtitleTextBlockStyle}"
-                               Margin="0,0,0,6" />
-                    <TextBlock Text="Build a WinPE boot image with the Cloud Imaging Client embedded, drivers injected, and the boot-media certificate stamped in."
-                               Style="{StaticResource BodyTextBlockStyle}"
-                               TextWrapping="Wrap"
-                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Text="⚠ Requires the Windows ADK (not installed)"
-                               Style="{StaticResource CaptionTextBlockStyle}"
-                               TextWrapping="Wrap"
-                               Foreground="{DynamicResource SystemFillColorCautionBrush}"
-                               Margin="0,6,0,0"
-                               Visibility="{Binding IsBlockedByMissingAdk, Converter={StaticResource BoolToVisibility}}" />
-                    <TextBlock Text="Requires the Operator or Administrator role"
-                               Style="{StaticResource CaptionTextBlockStyle}"
-                               TextWrapping="Wrap"
-                               Foreground="{DynamicResource SystemFillColorCautionBrush}"
-                               Margin="0,6,0,0"
-                               Visibility="{Binding IsRestrictedByRole, Converter={StaticResource BoolToVisibility}}" />
-                    <TextBlock Text="Requires the Technician, Operator or Administrator role"
-                               Style="{StaticResource CaptionTextBlockStyle}"
-                               TextWrapping="Wrap"
-                               Foreground="{DynamicResource SystemFillColorCautionBrush}"
-                               Margin="0,6,0,0"
-                               Visibility="{Binding HasNoRole, Converter={StaticResource BoolToVisibility}}" />
-                    <TextBlock Text="⚠ Requires a boot media certificate (not configured)"
-                               Style="{StaticResource CaptionTextBlockStyle}"
-                               TextWrapping="Wrap"
-                               Foreground="{DynamicResource SystemFillColorCautionBrush}"
-                               Margin="0,6,0,0"
-                               Visibility="{Binding IsBlockedByMissingCertificate, Converter={StaticResource BoolToVisibility}}" />
-                    <TextBlock Text="⚠ Operator API access denied"
-                               Style="{StaticResource CaptionTextBlockStyle}"
-                               TextWrapping="Wrap"
-                               Foreground="{DynamicResource SystemFillColorCautionBrush}"
-                               Margin="0,6,0,0"
-                               Visibility="{Binding IsBlockedByApiAccess, Converter={StaticResource BoolToVisibility}}" />
-                    <TextBlock Text="⚠ Boot media certificate could not be verified"
-                               Style="{StaticResource CaptionTextBlockStyle}"
-                               TextWrapping="Wrap"
-                               Foreground="{DynamicResource SystemFillColorCautionBrush}"
-                               Margin="0,6,0,0"
-                               Visibility="{Binding IsBlockedByFailedCertificateCheck, Converter={StaticResource BoolToVisibility}}" />
+                </Border>
+
+                <StackPanel Visibility="{Binding HasMediaBuilderRole, Converter={StaticResource BoolToVisibility}}">
+
+                    <!-- Next step for the USB device; follows devices as they are plugged in and removed -->
+                    <Border Padding="20" CornerRadius="8" BorderThickness="1">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
+                                <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Banner.IsHighlighted}" Value="True">
+                                        <Setter Property="BorderBrush" Value="{DynamicResource SystemAccentColorBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Banner.IsCaution}" Value="True">
+                                        <Setter Property="Background" Value="{DynamicResource SystemFillColorCautionBackgroundBrush}" />
+                                        <Setter Property="BorderBrush" Value="{DynamicResource SystemFillColorCautionBrush}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="48" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid Grid.Column="0" Width="48" Height="48" VerticalAlignment="Center">
+                                <Grid Visibility="{Binding Banner.IsHighlighted, Converter={StaticResource BoolToVisibility}}">
+                                    <Border CornerRadius="8" Background="{DynamicResource SystemAccentColorBrush}" Opacity="0.15" />
+                                    <ui:SymbolIcon Symbol="UsbStick24" FontSize="24"
+                                                   Foreground="{DynamicResource SystemAccentColorBrush}"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Grid>
+                                <Grid Visibility="{Binding Banner.IsNeutral, Converter={StaticResource BoolToVisibility}}">
+                                    <Border CornerRadius="8" Background="{DynamicResource TextFillColorSecondaryBrush}" Opacity="0.1" />
+                                    <ui:SymbolIcon Symbol="UsbStick24" FontSize="24"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Grid>
+                                <Grid Visibility="{Binding Banner.IsCaution, Converter={StaticResource BoolToVisibility}}">
+                                    <Border CornerRadius="8" Background="{DynamicResource SystemFillColorCautionBrush}" Opacity="0.15" />
+                                    <ui:SymbolIcon Symbol="Warning24" FontSize="24"
+                                                   Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Grid>
+                            </Grid>
+                            <StackPanel Grid.Column="1" Margin="16,0" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Banner.Title}" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding Banner.Detail}"
+                                           Style="{StaticResource BodyTextBlockStyle}"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,2,0,0" />
+                            </StackPanel>
+                            <ui:Button Grid.Column="2"
+                                       Content="{Binding Banner.ActionLabel}"
+                                       Appearance="Primary"
+                                       Style="{StaticResource AppButtonStyle}"
+                                       VerticalAlignment="Center"
+                                       Command="{Binding BannerActionCommand}"
+                                       Visibility="{Binding Banner.HasAction, Converter={StaticResource BoolToVisibility}}" />
+                        </Grid>
+                    </Border>
+
+                    <TextBlock Text="All tasks" Style="{StaticResource SectionHeadingStyle}" />
+                    <ItemsControl ItemsSource="{Binding Tasks}" Focusable="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border IsEnabled="{Binding IsAvailable}">
+                                    <Border.Style>
+                                        <Style TargetType="Border" BasedOn="{StaticResource HomeRowStyle}">
+                                            <Setter Property="Cursor" Value="Hand" />
+                                            <Style.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}" />
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorSecondaryBrush}" />
+                                                </Trigger>
+                                                <Trigger Property="IsEnabled" Value="False">
+                                                    <Setter Property="Opacity" Value="0.55" />
+                                                    <Setter Property="Cursor" Value="Arrow" />
+                                                </Trigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <Border.InputBindings>
+                                        <MouseBinding MouseAction="LeftClick" Command="{Binding Open}" />
+                                    </Border.InputBindings>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="40" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid Grid.Column="0" Width="40" Height="40" VerticalAlignment="Center">
+                                            <Border CornerRadius="8" Background="{DynamicResource SystemAccentColorBrush}" Opacity="0.15" />
+                                            <ui:SymbolIcon Symbol="{Binding Symbol}" FontSize="22"
+                                                           Foreground="{DynamicResource SystemAccentColorBrush}"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Grid>
+                                        <StackPanel Grid.Column="1" Margin="16,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Title}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                            <TextBlock Text="{Binding Description}"
+                                                       Style="{StaticResource CaptionTextBlockStyle}"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                       TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <ui:SymbolIcon Grid.Column="2" Symbol="ChevronRight24" FontSize="14"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                       VerticalAlignment="Center" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <TextBlock Text="Status" Style="{StaticResource SectionHeadingStyle}" />
+                    <ItemsControl ItemsSource="{Binding StatusRows}" Focusable="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource HomeRowStyle}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="20" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid Grid.Column="0" VerticalAlignment="Center">
+                                            <ui:SymbolIcon Symbol="CheckmarkCircle24" Filled="True" FontSize="18"
+                                                           Foreground="{DynamicResource SystemFillColorSuccessBrush}"
+                                                           HorizontalAlignment="Center"
+                                                           Visibility="{Binding IsOk, Converter={StaticResource BoolToVisibility}}" />
+                                            <ui:SymbolIcon Symbol="Warning24" FontSize="18"
+                                                           Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                                           HorizontalAlignment="Center"
+                                                           Visibility="{Binding IsWarning, Converter={StaticResource BoolToVisibility}}" />
+                                            <Ellipse Width="14" Height="14" StrokeThickness="1.5"
+                                                     Stroke="{DynamicResource TextFillColorTertiaryBrush}"
+                                                     HorizontalAlignment="Center"
+                                                     Visibility="{Binding IsPending, Converter={StaticResource BoolToVisibility}}" />
+                                        </Grid>
+                                        <StackPanel Grid.Column="1" Margin="16,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Title}" Style="{StaticResource BodyTextBlockStyle}" />
+                                            <TextBlock Text="{Binding Detail}"
+                                                       Style="{StaticResource CaptionTextBlockStyle}"
+                                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                       TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <ui:Button Grid.Column="2"
+                                                   Content="{Binding ActionLabel}"
+                                                   Appearance="Secondary"
+                                                   Style="{StaticResource AppButtonStyle}"
+                                                   VerticalAlignment="Center"
+                                                   Command="{Binding Action}"
+                                                   Visibility="{Binding HasAction, Converter={StaticResource BoolToVisibility}}" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                 </StackPanel>
-            </Border>
-
-            <!-- Prepare USB: open to every Media Builder role, disabled when the signed-in user holds none -->
-            <Border Margin="14,0,0,0" Padding="20" CornerRadius="8" Cursor="Hand"
-                    IsEnabled="{Binding IsPrepareUsbAvailable}"
-                    ToolTipService.ShowOnDisabled="True"
-                    ToolTip="{Binding PrepareUsbUnavailableReason}">
-                <Border.Style>
-                    <Style TargetType="Border">
-                        <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
-                        <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
-                        <Setter Property="BorderThickness" Value="1" />
-                        <Style.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}" />
-                                <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorSecondaryBrush}" />
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Opacity" Value="0.55" />
-                                <Setter Property="Cursor" Value="Arrow" />
-                            </Trigger>
-                        </Style.Triggers>
-                    </Style>
-                </Border.Style>
-                <Border.InputBindings>
-                    <MouseBinding MouseAction="LeftClick"
-                                  Command="{Binding NavigateCommand}"
-                                  CommandParameter="PrepareUSB" />
-                </Border.InputBindings>
-                <StackPanel>
-                    <Grid Width="40" Height="40" HorizontalAlignment="Left" Margin="0,0,0,10">
-                        <Border CornerRadius="8" Background="{DynamicResource SystemAccentColorBrush}" Opacity="0.15" />
-                        <ui:SymbolIcon Symbol="UsbStick24" FontSize="22"
-                                       Foreground="{DynamicResource SystemAccentColorBrush}"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Grid>
-                    <TextBlock Text="Prepare USB Device"
-                               Style="{StaticResource SubtitleTextBlockStyle}"
-                               Margin="0,0,0,6" />
-                    <TextBlock Text="Download a published boot image from the portal (or use the local cache) and write it to a USB device."
-                               Style="{StaticResource BodyTextBlockStyle}"
-                               TextWrapping="Wrap"
-                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Text="Requires the Technician, Operator or Administrator role"
-                               Style="{StaticResource CaptionTextBlockStyle}"
-                               TextWrapping="Wrap"
-                               Foreground="{DynamicResource SystemFillColorCautionBrush}"
-                               Margin="0,6,0,0"
-                               Visibility="{Binding HasNoRole, Converter={StaticResource BoolToVisibility}}" />
-                </StackPanel>
-            </Border>
-        </UniformGrid>
-
-        <!-- FR-050a: ADK prerequisite banner, shown whenever the ADK is the reason Generate Boot Image is unavailable -->
-        <Border Grid.Row="4" Padding="14,10" CornerRadius="8"
-                Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
-                BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
-                BorderThickness="1"
-                Visibility="{Binding IsBlockedByMissingAdk, Converter={StaticResource BoolToVisibility}}">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-
-                <ui:SymbolIcon Grid.Column="0"
-                               Symbol="Warning24"
-                               FontSize="18"
-                               VerticalAlignment="Center"
-                               Margin="0,0,10,0"
-                               Foreground="{DynamicResource SystemFillColorCautionBrush}" />
-
-                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock TextWrapping="Wrap">
-                        <Run Text="Windows ADK required. " FontWeight="SemiBold" /><Run Text="Install the ADK and WinPE add-on, then relaunch."
-                             Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    </TextBlock>
-                    <TextBlock Margin="0,4,0,0">
-                        <Hyperlink NavigateUri="https://learn.microsoft.com/en-us/windows-hardware/get-started/adk-install"
-                                   RequestNavigate="OnHyperlinkRequestNavigate"
-                                   Foreground="{DynamicResource SystemAccentColorBrush}">Download the ADK and WinPE add-on</Hyperlink>
-                    </TextBlock>
-                </StackPanel>
-            </Grid>
-        </Border>
-
-        <!-- FR-050b: no-role banner, shown when the signed-in user holds no Media Builder app role -->
-        <Border Grid.Row="4" Padding="14,10" CornerRadius="8"
-                Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
-                BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
-                BorderThickness="1"
-                Visibility="{Binding HasNoRole, Converter={StaticResource BoolToVisibility}}">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-
-                <ui:SymbolIcon Grid.Column="0"
-                               Symbol="LockClosed24"
-                               FontSize="18"
-                               VerticalAlignment="Center"
-                               Margin="0,0,10,0"
-                               Foreground="{DynamicResource SystemFillColorCautionBrush}" />
-
-                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock TextWrapping="Wrap">
-                        <Run Text="No role assigned. " FontWeight="SemiBold" /><Run Text="Your account has no Cloud Imaging role, so no workflow is available. Ask your Cloud Imaging administrator to assign you the Technician role to prepare USB media, or the Operator role to also generate boot images."
-                             Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    </TextBlock>
-                </StackPanel>
-            </Grid>
-        </Border>
-
-        <!-- FR-050b: role banner, shown when the signed-in user's role is the reason Generate Boot Image is unavailable -->
-        <Border Grid.Row="4" Padding="14,10" CornerRadius="8"
-                Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
-                BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
-                BorderThickness="1"
-                Visibility="{Binding IsRestrictedByRole, Converter={StaticResource BoolToVisibility}}">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-
-                <ui:SymbolIcon Grid.Column="0"
-                               Symbol="LockClosed24"
-                               FontSize="18"
-                               VerticalAlignment="Center"
-                               Margin="0,0,10,0"
-                               Foreground="{DynamicResource SystemFillColorCautionBrush}" />
-
-                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock TextWrapping="Wrap">
-                        <Run Text="Operator role required. " FontWeight="SemiBold" /><Run Text="Generating boot images requires the Operator or Administrator role. Ask your Cloud Imaging administrator to assign it."
-                             Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    </TextBlock>
-                </StackPanel>
-            </Grid>
-        </Border>
-
-        <!-- Operator API refused the certificate check: an app role assignment problem, not a missing certificate -->
-        <Border Grid.Row="4" Padding="14,10" CornerRadius="8"
-                Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
-                BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
-                BorderThickness="1"
-                Visibility="{Binding IsBlockedByApiAccess, Converter={StaticResource BoolToVisibility}}">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-
-                <ui:SymbolIcon Grid.Column="0"
-                               Symbol="LockClosed24"
-                               FontSize="18"
-                               VerticalAlignment="Center"
-                               Margin="0,0,10,0"
-                               Foreground="{DynamicResource SystemFillColorCautionBrush}" />
-
-                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock TextWrapping="Wrap">
-                        <Run Text="Operator API access denied. " FontWeight="SemiBold" /><Run Text="Your account needs the CloudImaging.MediaBuilderAccess app role on the Cloud Imaging Operator API enterprise application, which is granted separately from your Technician, Operator or Administrator role. Ask your Cloud Imaging administrator to assign it."
-                             Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    </TextBlock>
-                </StackPanel>
-            </Grid>
-        </Border>
-
-        <!-- Certificate check could not be completed (network or service error) -->
-        <Border Grid.Row="4" Padding="14,10" CornerRadius="8"
-                Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
-                BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
-                BorderThickness="1"
-                Visibility="{Binding IsBlockedByFailedCertificateCheck, Converter={StaticResource BoolToVisibility}}">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-
-                <ui:SymbolIcon Grid.Column="0"
-                               Symbol="Warning24"
-                               FontSize="18"
-                               VerticalAlignment="Center"
-                               Margin="0,0,10,0"
-                               Foreground="{DynamicResource SystemFillColorCautionBrush}" />
-
-                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock TextWrapping="Wrap">
-                        <Run Text="Certificate check failed. " FontWeight="SemiBold" /><Run Text="The boot media certificate could not be verified. Check your connection to the Cloud Imaging Operator API and relaunch."
-                             Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    </TextBlock>
-                </StackPanel>
-            </Grid>
-        </Border>
-
-        <!-- T151/FR-050a: boot media certificate banner, shown when no active certificate is configured -->
-        <Border Grid.Row="4" Padding="14,10" CornerRadius="8"
-                Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
-                BorderBrush="{DynamicResource SystemFillColorCautionBrush}"
-                BorderThickness="1"
-                Visibility="{Binding IsBlockedByMissingCertificate, Converter={StaticResource BoolToVisibility}}">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-
-                <ui:SymbolIcon Grid.Column="0"
-                               Symbol="Warning24"
-                               FontSize="18"
-                               VerticalAlignment="Center"
-                               Margin="0,0,10,0"
-                               Foreground="{DynamicResource SystemFillColorCautionBrush}" />
-
-                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock TextWrapping="Wrap">
-                        <Run Text="Boot media certificate required. " FontWeight="SemiBold" /><Run Text="Generate a boot media certificate in Portal Configuration before generating boot images."
-                             Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    </TextBlock>
-                </StackPanel>
-            </Grid>
-        </Border>
+            </StackPanel>
+        </ScrollViewer>
     </Grid>
 </UserControl>

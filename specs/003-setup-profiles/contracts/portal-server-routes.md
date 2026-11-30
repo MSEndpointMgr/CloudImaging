@@ -96,9 +96,8 @@ Routes 1 to 10 are added to `tests/cloud-imaging-portal/server/role-route-matrix
 }
 ```
 
-The list is enough for the Start imaging overlay (resolve each coupled device's `locationId`
-against `targeting`) and for the picker's disabled reasons (which other profile owns a location
-or All devices).
+The list is enough for the picker's disabled reasons (which other profile owns a location or All
+devices).
 
 ### `SetupProfileDetail` (routes 2, 3, 4, 6)
 

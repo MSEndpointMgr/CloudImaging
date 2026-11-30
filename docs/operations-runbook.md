@@ -133,11 +133,15 @@ the interruption as a diagnosable outcome. See [Session lifecycle](session-lifec
 
 **Cause**: When the Client starts, the **Getting ready** screen checks for a local disk, a network
 connection and the Device Gateway API. Once the Device Gateway answers, it also checks for a newer
-boot image for the USB media. A newer one is downloaded onto the USB drive with a progress bar,
-verified and swapped in, and the screen then stops with **Restart now** so the device boots the new
-image. If the update cannot be downloaded or verified, the media keeps its current boot image and
-startup carries on. The check is skipped without a network. Every operation needs
-the Device Gateway, so if it cannot be
+boot image for the USB media. A newer one is downloaded to the drive's CACHE partition with a progress
+bar, verified and copied over `sources\boot.wim` on the BOOT partition. BOOT often has no room for two
+boot images, so the old one is removed first when needed. The download is then cleared from CACHE and the
+screen stops with **Restart now** so the device boots the new image. If the update cannot be
+downloaded or verified, the media keeps its current boot image and startup carries on. If the new
+image cannot be written after the old one was removed, the row says to prepare the USB drive again;
+until then the verified image is still at `CloudImagingCache\boot-image\boot.wim.download` on CACHE
+and can be copied to `sources\boot.wim` on BOOT from the command prompt. The check is skipped without
+a network. Every operation needs the Device Gateway, so if it cannot be
 used, Operation Selection opens with every option disabled and a banner naming the reason:
 
 | Banner | Meaning |

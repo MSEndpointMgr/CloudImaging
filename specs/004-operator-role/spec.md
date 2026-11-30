@@ -60,7 +60,7 @@ After the release, an Administrator continues to do everything they did before, 
 
 1. **Given** a user holding only Administrator, **When** they use the Portal and Media Builder, **Then** every capability in the matrix is available, including every Operator capability, without an Operator assignment.
 2. **Given** a user holding only Technician, **When** they use the Portal, **Then** catalogs stay read-only, driver management stays read-only, and every catalog write is refused by the server.
-3. **Given** a user holding only Technician on the Media Builder registration, **When** Home loads, **Then** Generate Boot Image is restricted by role and Prepare USB Storage Device lists production boot images only.
+3. **Given** a user holding only Technician on the Media Builder registration, **When** Home loads, **Then** Generate Boot Image is not shown and Prepare USB Storage Device lists production boot images only.
 4. **Given** a user holding only Reader or only Autopilot Approver, **Then** their access is identical to today.
 5. **Given** a Technician token, **When** Reports session data is requested directly, **Then** it is refused as forbidden, and the Technician's Dashboard still shows the Completed Sessions stat with the same count as before.
 
@@ -185,7 +185,7 @@ An administrator reads the roles reference and the setup instructions to decide 
 #### Media Builder
 
 - **FR-026**: The Media Builder MUST make Generate Boot Image available to Operator and Administrator users, still subject to the existing Windows ADK check and boot media certificate check, which keep their own messages.
-- **FR-027**: A Technician-only user MUST see Generate Boot Image restricted by role, with an explanation that it requires the Operator or Administrator role. A user without any Media Builder role MUST see the existing no-role explanation, naming Technician, Operator or Administrator.
+- **FR-027**: A Technician-only user MUST NOT see Generate Boot Image, on Home or in the navigation. A user without any Media Builder role MUST see only Home, with the no-role explanation naming the Technician and Operator roles to ask for.
 - **FR-028**: Prepare USB Storage Device MUST list pre-production boot images to Operator and Administrator users and production images only to Technicians.
 - **FR-029**: The Media Builder MUST treat Operator as a Media Builder role for reaching any workflow, so an Operator-only user is never shown the no-role state.
 - **FR-030**: The generated boot image MUST continue to be published through the Portal's Boot Images upload, which the Portal backend authorises (FR-008). The Media Builder's role gate MUST NOT be presented in documentation as a server-side control.

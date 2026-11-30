@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using CloudImaging.Contracts.Models;
 using Microsoft.Extensions.Logging;
 
 namespace CloudImaging.MediaBuilder.Services;
@@ -40,8 +41,39 @@ public sealed partial class BootImageCacheService
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Cloud Imaging Media Builder", "Cache");
 
+    // Architecture and Base are null in entries written before they were recorded.
     private sealed record CacheMetadata(
-        Guid BootImageId, string Version, string Sha256Hash, long SizeBytes, DateTimeOffset CachedAt);
+        Guid BootImageId, string Version, string Sha256Hash, long SizeBytes, DateTimeOffset CachedAt,
+        MachineArchitecture? Architecture = null, BootImageBase? Base = null);
+
+    /// <summary>The boot image in the cache, as Home lists it.</summary>
+    /// <param name="Version">Boot image version.</param>
+    /// <param name="SizeBytes">Size of the WIM in bytes.</param>
+    /// <param name="CachedAt">When it was written to the cache.</param>
+    /// <param name="Architecture">Target architecture; null for an entry written before it was recorded.</param>
+    /// <param name="Base">Windows PE or Windows RE; null for an entry written before it was recorded.</param>
+    public sealed record CachedBootImage(string Version, long SizeBytes, DateTimeOffset CachedAt, MachineArchitecture? Architecture, BootImageBase? Base);
+
+    /// <summary>The boot image in the cache, or null when the cache is empty or its metadata can't be read.</summary>
+    public CachedBootImage? ReadCached()
+    {
+        var wimPath  = Path.Combine(_cacheDir, WimFileName);
+        var metaPath = Path.Combine(_cacheDir, MetaFileName);
+        if (!File.Exists(wimPath) || !File.Exists(metaPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            var meta = JsonSerializer.Deserialize<CacheMetadata>(File.ReadAllText(metaPath));
+            return meta is null ? null : new CachedBootImage(meta.Version, meta.SizeBytes, meta.CachedAt, meta.Architecture, meta.Base);
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Returns the cached WIM's full path when a cached entry exists and its hash matches
@@ -85,7 +117,8 @@ public sealed partial class BootImageCacheService
     /// this single entry is ever kept — any previously cached version is overwritten.
     /// </summary>
     public async Task SaveAsync(
-        string sourceWimPath, Guid bootImageId, string version, string sha256Hash, CancellationToken ct = default)
+        string sourceWimPath, Guid bootImageId, string version, string sha256Hash,
+        MachineArchitecture architecture, BootImageBase imageBase, CancellationToken ct = default)
     {
         Directory.CreateDirectory(_cacheDir);
 
@@ -97,7 +130,7 @@ public sealed partial class BootImageCacheService
 
         File.Copy(sourceWimPath, wimPath, overwrite: true);
 
-        var meta = new CacheMetadata(bootImageId, version, sha256Hash, info.Length, DateTimeOffset.UtcNow);
+        var meta = new CacheMetadata(bootImageId, version, sha256Hash, info.Length, DateTimeOffset.UtcNow, architecture, imageBase);
         await using (var stream = File.Create(metaPath))
             await JsonSerializer.SerializeAsync(stream, meta, cancellationToken: ct);
 

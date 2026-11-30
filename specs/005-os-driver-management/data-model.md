@@ -78,7 +78,7 @@ and match keys are stored upper-case.
 | `Releases` | list of `{ release, build, releasedAt }` | Every deployable feature update read from Microsoft Graph. Merged on each read; a release Microsoft stops listing stays. |
 | `CheckedAt` | DateTimeOffset? | Last read, successful or not. Read again 12 hours later, or 1 hour after a failed read. |
 | `RefreshedAt` | DateTimeOffset? | Last successful read. |
-| `LastError` | string? | Why the last read failed; null after a successful one. Shown in the Windows release field. |
+| `LastError` | string? | Why the last read failed; null after a successful one. Shown as a warning when the OS Images page loads. |
 
 ### 3.3 `DriverCatalogModels` (PK vendor, RK catalog model key)
 

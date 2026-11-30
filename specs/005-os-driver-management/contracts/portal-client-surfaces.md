@@ -297,15 +297,16 @@ each device model. Without it no drivers are installed."; the OS Images table sh
 
 `lib/imagingProgress.ts`: `InstallDrivers` optional step "Install drivers" between Apply Windows
 image and Prepare setup, expected when the session has a driver pin or skip reason. A card in
-`SessionProgressDetails.tsx` like the Prepare setup card: "Driver set: HP EliteBook 840 G11,
-Windows 11 24H2, set 7" (or the status note when skipped), summary ("26 installed offline", "3
+`SessionProgressDetails.tsx` like the Prepare setup card, shown once the step has run: heading
+"Install drivers", the status note when skipped, summary ("26 installed offline", "3
 staged for Specialize", "2 skipped, no matching hardware", "1 failed"), failures listed first, Show
 details. Item kind label "Driver", outcome texts "Installed", "Installed, app staged", "Staged for
 Specialize", "Skipped: no matching hardware", "Failed: <reason>". Completed with warnings uses the
-amber marker. When `driverChosenManually` is true, a muted line under the driver set reads
-"Chosen manually by <upn>". When `driverFallbackFrom` is set (FR-108), a muted line under the
-driver set reads "This model has no driver set for Windows 11 26H2 yet, so its Windows 11 25H2 set
-is used." The item list shows Driver (name, with "Custom", "Rolled back" or the
+amber marker. The pinned set is under the timeline's Details (spec 003 contract, section 7) as
+"Driver set": "HP EliteBook 840 G11, Windows 11 24H2, set 7" (or "No driver set"). When
+`driverChosenManually` is true, a muted line under it reads "Chosen manually by <upn>". When
+`driverFallbackFrom` is set (FR-108), a muted line under it reads "This model has no driver set for
+Windows 11 26H2 yet, so its Windows 11 25H2 set is used." The item list shows Driver (name, with "Custom", "Rolled back" or the
 component ID below), Version (`componentVersion`) and Outcome (icon and label), so the deployment
 shows what it installed after its driver set is gone. When any item has `fromUsbCache`, the
 summary adds "24 from the USB drive, 2 downloaded" and those items show "From the USB drive" under
@@ -354,10 +355,8 @@ Devices card of `pages/SessionsPage.tsx`; the logic goes in a new
   call sites are unchanged.
 - **State**: choices are kept per session ID in page state, cleared when the OS image changes and
   dropped for sessions that leave the table. Only rows that differ from the match are sent.
-- **Start imaging overlay**: `StartImagingProfileLines` gets a sibling `StartImagingDriverLines`
-  under the label "Driver set:", one line per distinct outcome: "2 devices: HP EliteBook 840/860
-  G11", "1 device: no drivers", "1 device: no match", with " (chosen manually)" in
-  `font-medium` for manual rows. Not shown while the column is hidden.
+- **Start imaging overlay**: lists no driver sets (withdrawn 2026-11-29), so it keeps the same size
+  however many devices start; the Driver set column is where each device's set is checked.
 - **409 on start**: error toast with the detail, the preview is refetched, and the affected rows
   return to their match.
 - **Accessibility**: each `Select` has `aria-label` "Driver set for <serial>"; the alert icon and

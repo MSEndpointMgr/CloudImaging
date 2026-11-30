@@ -7,9 +7,9 @@
         Left nav pane (Home / Generate Boot Image / Prepare USB Device) stays visible
         while the right-hand content area swaps between sections (ShellViewModel).
 
-        "Generate Boot Image" is disabled (dimmed, not clickable, with a tooltip) rather
-        than hidden or badge-annotated when the Windows ADK is missing (FR-050a). The
-        Home tile explains the requirement inline; the nav item doesn't repeat it.
+        The nav pane only lists what the signed-in role can use (FR-050b). "Generate Boot
+        Image" is dimmed, with a tooltip, when the Windows ADK or the boot media certificate
+        is missing (FR-050a); Home's Status section has the fix.
     -->
     <UserControl.Resources>
         <Style x:Key="NavItemStyle" TargetType="Border">
@@ -89,9 +89,10 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- Generate Boot Image: disabled up front when the ADK is missing (FR-050a) or
-                         the signed-in user lacks the Operator or Administrator role (FR-050b) -->
-                    <Border IsEnabled="{Binding IsGenerateBootImageAvailable}"
+                    <!-- Generate Boot Image: hidden without the Operator or Administrator role (FR-050b),
+                         dimmed when the ADK or the boot media certificate is missing (FR-050a) -->
+                    <Border Visibility="{Binding CanGenerateBootImage, Converter={StaticResource BoolToVisibility}}"
+                            IsEnabled="{Binding IsGenerateBootImageAvailable}"
                             ToolTipService.ShowOnDisabled="True"
                             ToolTip="{Binding GenerateBootImageUnavailableReason}">
                         <Border.Style>
@@ -111,7 +112,7 @@
                             <MouseBinding MouseAction="LeftClick" Command="{Binding GoGenerateCommand}" />
                         </Border.InputBindings>
                         <StackPanel Orientation="Horizontal" Margin="12,0" VerticalAlignment="Center">
-                            <ui:SymbolIcon Symbol="Power24" Margin="0,0,10,0" />
+                            <ui:SymbolIcon Symbol="WindowWrench24" Margin="0,0,10,0" />
                             <TextBlock Text="Generate Boot Image" VerticalAlignment="Center" TextWrapping="Wrap">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
@@ -126,21 +127,14 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- Prepare USB Device: open to every Media Builder role, disabled when the
-                         signed-in user holds none (FR-050b) -->
-                    <Border IsEnabled="{Binding IsPrepareUsbAvailable}"
-                            ToolTipService.ShowOnDisabled="True"
-                            ToolTip="{Binding PrepareUsbUnavailableReason}">
+                    <!-- Prepare USB Device: every Media Builder role; hidden without one (FR-050b) -->
+                    <Border Visibility="{Binding HasMediaBuilderRole, Converter={StaticResource BoolToVisibility}}">
                         <Border.Style>
                             <Style TargetType="Border" BasedOn="{StaticResource NavItemStyle}">
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding IsPrepareUsbActive}" Value="True">
                                         <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}" />
                                     </DataTrigger>
-                                    <Trigger Property="IsEnabled" Value="False">
-                                        <Setter Property="Opacity" Value="0.45" />
-                                        <Setter Property="Cursor" Value="Arrow" />
-                                    </Trigger>
                                 </Style.Triggers>
                             </Style>
                         </Border.Style>
@@ -179,6 +173,10 @@
                             <TextBlock Text="{Binding SignedInUserDisplay}"
                                        FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
                                        Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            <TextBlock Text="{Binding SignedInRole}"
+                                       FontSize="12" TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                       Visibility="{Binding HasSignedInRole, Converter={StaticResource BoolToVisibility}}" />
                         </StackPanel>
                     </StackPanel>
                 </Border>
@@ -186,40 +184,11 @@
         </Border>
 
         <!-- Section content -->
-        <Grid Grid.Column="1">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-            </Grid.RowDefinitions>
-
-            <!-- Breadcrumb: "Home" alone on the Home section, "Home › <Section>" elsewhere -->
-            <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="28,16,28,0">
-                <TextBlock Text="Home" Foreground="{DynamicResource TextFillColorSecondaryBrush}">
-                    <TextBlock.Style>
-                        <Style TargetType="TextBlock">
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsHomeActive}" Value="True">
-                                    <Setter Property="FontWeight" Value="SemiBold" />
-                                    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </TextBlock.Style>
-                </TextBlock>
-                <StackPanel Orientation="Horizontal"
-                            Visibility="{Binding IsHomeActive, Converter={StaticResource InverseBoolToVisibility}}">
-                    <TextBlock Text="›" Margin="6,0" Opacity="0.6" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Text="{Binding SectionLabel}" FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                </StackPanel>
-            </StackPanel>
-
-            <ContentControl Grid.Row="1"
-                             Content="{Binding CurrentContent}"
-                             Focusable="False"
-                             HorizontalContentAlignment="Stretch"
-                             VerticalContentAlignment="Stretch" />
-        </Grid>
+        <ContentControl Grid.Column="1"
+                        Content="{Binding CurrentContent}"
+                        Focusable="False"
+                        HorizontalContentAlignment="Stretch"
+                        VerticalContentAlignment="Stretch" />
     </Grid>
 </UserControl>
 

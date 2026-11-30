@@ -59,7 +59,7 @@ button on the right).
 
 | Flag | Expanded roles | Used by |
 |---|---|---|
-| `canViewSetupProfiles` | Technician | Navigation item, list page, editor in read-only mode, History (no Restore), Start imaging overlay lines |
+| `canViewSetupProfiles` | Technician | Navigation item, list page, editor in read-only mode, History (no Restore) |
 | `canManageSetupProfiles` | Operator | New profile, edit controls, save bar, Duplicate, Delete, Restore |
 
 Retention lives on the Configuration page, which is already Administrator-only (`isAdministrator`).
@@ -205,13 +205,8 @@ version, no targeting.
 
 - `ConfirmImpactDialog` gains an optional `details?: React.ReactNode` slot rendered under the
   impact text, and its icon is centred vertically on the text block.
-- Start imaging overlay: a line "Setup profile, by the location on each device's USB media:" and a
-  list with one entry per resolved profile, "3 devices: Stockholm and Gothenburg" (singular "1
-  device"). Devices that reach the All devices profile only because their media has no location
-  read "1 device started from media without a location: Nordics standard". Devices that resolve to
-  no profile read "2 devices: No setup profile". Grouping uses each coupled session's
-  `locationId` against the profile list; no version numbers. No lines at all when no profiles
-  exist or the list cannot be loaded.
+- Start imaging overlay: no setup profile lines (withdrawn 2026-11-29), so the overlay keeps the
+  same size however many devices start.
 
 ## 7. Deployment timeline (`lib/imagingProgress.ts`, `components/SessionProgressDetails.tsx`)
 
@@ -224,8 +219,10 @@ version, no targeting.
 - Not run: a terminal session with `setupProfile` and no PrepareSetup report shows a muted knob
   and "Not run" with the tooltip "This device's boot image is older than Setup Profiles, so the
   profile was not applied. Update the boot image."
-- Prepare setup card, same pattern as Install drivers: heading "Setup profile: Stockholm and
-  Gothenburg, version 7" (or "No setup profile"). Summary from `itemCounts` as separate items,
+- Prepare setup card, same pattern as Install drivers, shown once the step has run (Completed,
+  Completed with warnings or Failed) and only when it has items or failed: heading "Prepare setup".
+  The profile is not on the card: it is under the timeline's Details (below). Summary from
+  `itemCounts` as separate items,
   each with an icon: `CheckCircle2` success "4 registry values written", "2 WinPE scripts
   succeeded"; `XCircle` destructive "1 WinPE script failed", "1 registry value failed"; `Clock`
   "1 script and 5 driver installers queued for Windows setup"; then a "Show details" `link`
@@ -237,6 +234,13 @@ version, no targeting.
   restart and is recorded on the device only." when anything is queued; "The device does not
   start Windows. Retry the deployment after fixing the profile or the OS image." when the step
   failed. "Showing the first 500 items." when `itemsTruncated`.
+- Details (2026-11-29): a ghost `Button` "Details" with a chevron (`aria-expanded`,
+  `aria-controls`) after the step cards and the focus card, collapsed by default and not shown when
+  there is nothing to list. Open, it shows a metadata grid (`dl`; `text-xs` muted label, `text-sm`
+  value) in pipeline order: "OS image" (the picker label of the session's assigned image, when
+  still in the catalog), "Driver set" (spec 005), "Setup profile" ("Stockholm and Gothenburg,
+  version 7", or "No setup profile"; shown with the Prepare setup step) and "BIOS" (spec 006). Two
+  columns from `sm`, three from `lg` when there are three items.
 
 ## 8. Locations page (`pages/LocationsPage.tsx`)
 

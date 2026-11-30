@@ -16,7 +16,7 @@
             only the configuration cards themselves scroll — the primary action stays visible
             at the bottom of the content area without scrolling down to reach it.
         -->
-        <Grid Margin="40,32"
+        <Grid Margin="28,0,28,32"
               Visibility="{Binding ShowProgressView, Converter={StaticResource InverseBoolToVisibility}}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -28,7 +28,9 @@
                        Style="{StaticResource TitleTextBlockStyle}"
                        Margin="0,0,0,24" />
 
-            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Focusable="False">
+            <!-- Reaches into the page margin so its scroll bar sits just right of the cards instead of on top of them. -->
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Focusable="False"
+                          Margin="0,0,-18,0" Padding="0,0,18,0">
             <StackPanel>
 
                 <!-- Source selection -->
@@ -366,7 +368,7 @@
             footer (Cancel, or Back to menu/Generate another once finished) always stays at the
             bottom of the window instead of trailing right after the log/steps content.
         -->
-        <Grid Margin="28,16,28,28"
+        <Grid Margin="28,0,28,28"
               Visibility="{Binding ShowProgressView, Converter={StaticResource BoolToVisibility}}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />

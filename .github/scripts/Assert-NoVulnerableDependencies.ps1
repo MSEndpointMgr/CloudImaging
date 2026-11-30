@@ -150,6 +150,9 @@ foreach ($directory in $NpmDirectory) {
         # which would abort this script before the report is assembled. The exit code
         # is deliberately ignored; the parsed JSON below decides what blocks.
         $output = & npm audit --json 2>&1
+        # Ignored here, so it must not become the caller's exit code either: a GitHub Actions
+        # pwsh step exits with the last native exit code, which failed releases on Moderate findings.
+        $global:LASTEXITCODE = 0
         $report = ConvertFrom-CommandJson -Output $output
     }
     finally {

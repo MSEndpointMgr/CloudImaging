@@ -110,7 +110,6 @@ describe('Devices page: Driver set column, sets in testing', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Start Imaging \(2\)/ }));
     const dialog = screen.getByRole('dialog');
-    expect(within(dialog).getAllByRole('listitem').map(li => li.textContent)).toContain('1 device: HP EliteBook 840 G11 (testing) (chosen manually)');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start Imaging' }));
 
     await waitFor(() => expect(calls.some(c => c.key === 'POST /api/sessions/bulk-assign')).toBe(true));
@@ -199,7 +198,7 @@ describe('Devices page: Driver set column', () => {
     expect(document.body.textContent).not.toMatch(/Set \d/);
   });
 
-  it('names an earlier release\'s set in the choice, explains it, and lists it in the overlay', async () => {
+  it('names an earlier release\'s set in the choice and explains it', async () => {
     const earlier = {
       ...preview,
       release: 'Windows11_26H2',
@@ -218,9 +217,7 @@ describe('Devices page: Driver set column', () => {
     fireEvent.click(screen.getByRole('option', { name: /^HP ZBook Firefly 14/ }));
     expect(screen.queryByLabelText(/has no driver set for Windows 11, version 26H2 yet/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Use the matched set' }));
-
-    fireEvent.click(screen.getByRole('button', { name: /Start Imaging \(2\)/ }));
-    expect(within(screen.getByRole('dialog')).getAllByRole('listitem').map(li => li.textContent)).toContain('1 device: HP EliteBook 840 G11 (24H2 set)');
+    expect(screen.getByRole('combobox', { name: 'Driver set for 5CG1111' }).textContent).toContain('HP EliteBook 840 G11 (24H2 set)');
   });
 
   it('a change shows the undo button, which restores the match, and choices are cleared when the image changes', async () => {
@@ -242,7 +239,7 @@ describe('Devices page: Driver set column', () => {
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Driver set for 5CG2222' }).textContent).toContain('No match, choose a set'));
   });
 
-  it('sends only the rows that differ from the match, and the overlay lists the driver lines', async () => {
+  it('sends only the rows that differ from the match, and the overlay lists no driver sets', async () => {
     serve(base({ 'POST /api/sessions/bulk-assign': { body: { assigned: 2, skipped: 0, assignedIds: [], skippedIds: [] } } }));
     renderPage();
     await chooseImage();
@@ -251,9 +248,9 @@ describe('Devices page: Driver set column', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Start Imaging \(2\)/ }));
     const dialog = screen.getByRole('dialog');
-    expect(within(dialog).getByText('Driver set:')).toBeTruthy();
-    const lines = within(dialog).getAllByRole('listitem').map(li => li.textContent);
-    expect(lines).toEqual(['1 device: HP EliteBook 840 G11', '1 device: HP EliteBook 840 G11 (chosen manually)']);
+    // The overlay stays the same size however many devices start; the Driver set column shows each one.
+    expect(within(dialog).queryByText('Driver set:')).toBeNull();
+    expect(within(dialog).queryAllByRole('listitem')).toHaveLength(0);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start Imaging' }));
 
     await waitFor(() => expect(calls.some(c => c.key === 'POST /api/sessions/bulk-assign')).toBe(true));

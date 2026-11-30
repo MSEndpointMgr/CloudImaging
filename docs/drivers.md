@@ -29,8 +29,8 @@ model offers a release once HP lists the model for it; a Dell model offers every
 release, because Dell's catalog does not distinguish them. Reading Microsoft's list needs the
 `WindowsUpdates.Read.All` permission and a licence that includes Windows Autopatch
 ([setup-instructions.md](setup-instructions.md#step-1-complete-the-microsoft-entra-grants));
-without them, the releases Cloud Imaging ships with are offered and the Windows release field says
-why newer ones are missing.
+without them, the releases Cloud Imaging ships with are offered, and the OS Images page warns
+anyone who can upload images why newer ones are missing.
 
 ### A release the model has no driver set for yet
 
@@ -38,7 +38,7 @@ Vendors publish drivers for a new Windows release weeks after Microsoft ships it
 has a driver set for the OS image's release, its devices get the set of the newest earlier release
 of the same Windows version (for example the 25H2 set for a 26H2 image). It is never a Windows 10
 set for Windows 11, a newer release's set, or a set in testing. The **Driver set** column names the
-release ("HP EliteBook 840 G11 (25H2 set)") and the deployment timeline says so. When the model has
+release ("HP EliteBook 840 G11 (25H2 set)") and so do the deployment timeline's **Details**. When the model has
 no set for any earlier release either, the device images without drivers.
 
 ## Onboarding a model

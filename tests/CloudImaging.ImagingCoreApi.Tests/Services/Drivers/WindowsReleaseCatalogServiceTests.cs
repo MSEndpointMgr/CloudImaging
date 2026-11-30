@@ -82,6 +82,37 @@ public sealed class WindowsReleaseCatalogServiceTests
     }
 
     [Fact]
+    public async Task Get_AfterARestart_RetriesAFailedReadStraightAway()
+    {
+        _source.Next = new WindowsReleaseRead([], WindowsReleaseGraphClient.DeniedMessage);
+        await _catalog.GetAsync();
+        _bed.Time.Advance(TimeSpan.FromMinutes(5));
+        await _catalog.GetAsync();
+        _source.Reads.Should().Be(1);
+
+        // The permission was granted and Imaging Core restarted, which a new instance stands for.
+        var restarted = FakeWindowsReleaseSource.Catalog(_bed, _source);
+        _source.Next = Listed("Windows11_26H2");
+        var list = await restarted.GetAsync();
+
+        _source.Reads.Should().Be(2);
+        list.Problem.Should().BeNull();
+        list.Releases.Should().Contain(Release("Windows11_26H2"));
+    }
+
+    [Fact]
+    public async Task Get_AfterARestart_KeepsTheScheduleForAListThatWasRead()
+    {
+        _source.Next = Listed("Windows11_26H2");
+        await _catalog.GetAsync();
+        _bed.Time.Advance(TimeSpan.FromMinutes(5));
+
+        await FakeWindowsReleaseSource.Catalog(_bed, _source).GetAsync();
+
+        _source.Reads.Should().Be(1);
+    }
+
+    [Fact]
     public async Task Get_KeepsAReleaseMicrosoftNoLongerLists_AndAFailedReadKeepsTheStoredList()
     {
         _source.Next = Listed("Windows11_26H2");

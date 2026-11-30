@@ -20,7 +20,7 @@ public sealed partial class BootImageDeploymentService
 
     private readonly ILogger<BootImageDeploymentService> _logger;
 
-    /// <summary>Raised as deployment progresses, with a status message and overall percent.</summary>
+    /// <summary>Raised as deployment progresses, with the part in progress and a 0-100 percent of the deployment.</summary>
     public event EventHandler<(string Message, int Percent)>? ProgressChanged;
 
     /// <summary>Builds the service over the given logger.</summary>
@@ -38,7 +38,7 @@ public sealed partial class BootImageDeploymentService
     {
         LogStarting(_logger, wimPath, bootDriveLetter);
 
-        ReportProgress("Copying WinPE boot files to USB…", 10);
+        ReportProgress("Copying boot.wim to the BOOT partition", 0);
         var mediaRoot = bootDriveLetter.TrimEnd('\\', '/');
 
         // Step 1: Copy WIM to the boot partition
@@ -47,13 +47,10 @@ public sealed partial class BootImageDeploymentService
         // The FAT32 boot partition is typically small (a few GB) — check it has room for the
         // WIM before copying instead of failing partway through with a disk-full I/O error.
         DiskSpaceGuard.EnsureFreeSpace(mediaRoot, new FileInfo(wimPath).Length, "copy the boot image to the USB boot partition");
-        File.Copy(wimPath, destWim, overwrite: true);
-        ReportProgress("Boot WIM copied.", 50);
+        await CopyWithProgressAsync(wimPath, destWim, percent => ReportProgress("Copying boot.wim to the BOOT partition", percent * 60 / 100), ct);
 
         // Step 2: Make the partition bootable from the boot.wim just copied (see ConfigureBootFilesAsync).
-        ReportProgress("Configuring boot files…", 70);
-        await ConfigureBootFilesAsync(destWim, mediaRoot, architecture, ct);
-        ReportProgress("USB boot partition activated.", 100);
+        await ConfigureBootFilesAsync(destWim, mediaRoot, architecture, ReportProgress, ct);
 
         LogComplete(_logger, bootDriveLetter);
     }
@@ -98,7 +95,7 @@ public sealed partial class BootImageDeploymentService
     /// (<c>\Windows\Boot\DVD\{EFI,PCAT}\BCD</c>), which RAM-disk boot <c>[boot]\sources\boot.wim</c>
     /// via <c>\boot\boot.sdi</c>, exactly like the ADK's MakeWinPEMedia output.
     /// </summary>
-    private static async Task ConfigureBootFilesAsync(string wimPath, string mediaRoot, MachineArchitecture architecture, CancellationToken ct)
+    private static async Task ConfigureBootFilesAsync(string wimPath, string mediaRoot, MachineArchitecture architecture, Action<string, int> report, CancellationToken ct)
     {
         var workDir = Path.Combine(Path.GetTempPath(), $"{WorkDirPrefix}{Guid.NewGuid():N}");
         var mountDir = Path.Combine(workDir, "Mount");
@@ -107,6 +104,7 @@ public sealed partial class BootImageDeploymentService
         MountCleanup.RecordWimMount(workDir, mountDir);
         try
         {
+            report("Reading the boot files in the boot image", 60);
             await RunExternalAsync(
                 "dism.exe",
                 $"/Mount-Image /ImageFile:\"{wimPath}\" /Index:1 /MountDir:\"{mountDir}\" /ReadOnly",
@@ -121,6 +119,7 @@ public sealed partial class BootImageDeploymentService
             // \efi\microsoft\boot\BCD) files. ARM64 is UEFI-only and its WinPE has no PCAT
             // files, so requesting BIOS support there would fail.
             var firmware = architecture == MachineArchitecture.Arm64 ? "UEFI" : "ALL";
+            report(architecture == MachineArchitecture.Arm64 ? "Writing UEFI boot files" : "Writing BIOS and UEFI boot files", 75);
             await RunExternalAsync("bcdboot.exe", $"\"{windowsDir}\" /s {mediaRoot} /f {firmware}", ct);
 
             if (architecture == MachineArchitecture.Arm64)
@@ -128,6 +127,7 @@ public sealed partial class BootImageDeploymentService
 
             var includeBios = architecture != MachineArchitecture.Arm64;
             InstallRamdiskBcdTemplates(windowsDir, mediaRoot, includeBios);
+            report("Checking the boot configuration", 90);
             await VerifyRamdiskBcdAsync(Path.Combine(mediaRoot + "\\", "EFI", "Microsoft", "Boot", "BCD"), ct);
             if (includeBios)
                 await VerifyRamdiskBcdAsync(Path.Combine(mediaRoot + "\\", "Boot", "BCD"), ct);
@@ -145,6 +145,30 @@ public sealed partial class BootImageDeploymentService
                 // Left journaled, so the next elevated operation's MountCleanup sweep discards it.
             }
             ElevationHelper.TryDeleteDirectoryRecursive(workDir);
+        }
+    }
+
+    /// <summary>Copies a file, reporting each whole percent copied.</summary>
+    private static async Task CopyWithProgressAsync(string source, string destination, Action<int> onPercent, CancellationToken ct)
+    {
+        const int BufferSize = 1024 * 1024;
+        await using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, useAsync: true);
+        await using var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None, BufferSize, useAsync: true);
+        var buffer = new byte[BufferSize];
+        var total = input.Length;
+        long copied = 0;
+        var lastPercent = -1;
+        int read;
+        while ((read = await input.ReadAsync(buffer, ct)) > 0)
+        {
+            await output.WriteAsync(buffer.AsMemory(0, read), ct);
+            copied += read;
+            var percent = (int)(copied * 100 / total);
+            if (percent != lastPercent)
+            {
+                lastPercent = percent;
+                onPercent(percent);
+            }
         }
     }
 

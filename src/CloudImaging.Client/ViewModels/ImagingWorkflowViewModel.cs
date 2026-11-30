@@ -1,5 +1,4 @@
 using System.IO;
-using System.Management;
 using System.Net.Http;
 using System.Text.Json;
 using CloudImaging.Contracts.Enums;
@@ -89,43 +88,13 @@ public sealed partial class ImagingWorkflowViewModel : IDisposable
         // running in a Hyper-V VM with no physical USB attached, an ISO/PXE boot, or dev/test),
         // this stays null and is resolved later in RunAsync once the target Windows volume is
         // known (see the fallback there for why Path.GetTempPath() must never be the default).
-        var cacheVolume = FindCacheVolumeDriveLetter();
+        var cacheVolume = Services.BootImageSelfUpdateService.FindCacheVolumeDriveLetter();
         _usbCacheRoot = cacheVolume is not null ? Path.Combine(cacheVolume, "CloudImagingCache") : null;
         _cacheRoot = cacheRoot ?? _usbCacheRoot;
     }
 
     // Driver files are only cached on the USB drive's CACHE volume, never on the Windows volume fallback.
     private readonly string? _usbCacheRoot;
-
-    /// <summary>
-    /// Locates the CACHE-labelled NTFS volume this Client's USB boot media was prepared with:
-    /// mirrors <see cref="Services.BootImageSelfUpdateService"/>'s analogous BOOT-volume lookup,
-    /// and <c>UsbPartitionProvisioningService.FindCacheVolumeDriveLetter</c> in the Media Builder,
-    /// which creates and labels this same volume during USB preparation.
-    /// </summary>
-    private static string? FindCacheVolumeDriveLetter()
-    {
-        try
-        {
-            using var searcher = new ManagementObjectSearcher(
-                "SELECT DriveLetter, Label FROM Win32_Volume WHERE Label='CACHE'");
-            using var results = searcher.Get();
-            foreach (ManagementObject volume in results)
-            {
-                var letter = volume["DriveLetter"]?.ToString();
-                if (!string.IsNullOrWhiteSpace(letter))
-                {
-                    return letter;
-                }
-            }
-        }
-        catch (ManagementException)
-        {
-            // Treated the same as "not found" by the caller: which defers cache-root resolution
-            // to the post-Format fallback in RunAsync.
-        }
-        return null;
-    }
 
     /// <summary>Starts the imaging pipeline in the background. Fire-and-forget by design.</summary>
     public void Start() => _ = RunAsync();
@@ -353,6 +322,7 @@ public sealed partial class ImagingWorkflowViewModel : IDisposable
                     diskFormat.WindowsVolume,
                     onProgress: pct =>
                     {
+                        // Set on every DISM tick but logged once: StatusMessage ignores an unchanged text.
                         _progress.StatusMessage = "Applying operating system image…";
                         _progress.OverallPercent = 55 + (int)(pct * 0.25); // 55-80%
                         _progress.StepPercent = pct;
@@ -361,11 +331,8 @@ public sealed partial class ImagingWorkflowViewModel : IDisposable
                     ct: ct,
                     // Verification has its own bar rather than sharing the apply percentage: the two
                     // measure different work, and a bar that filled twice would read as a restart.
-                    onVerifyProgress: pct =>
-                    {
-                        _progress.StatusMessage = $"Verifying operating system image… {pct}%";
-                        _progress.StepPercent = pct;
-                    });
+                    // The percent stays off the status text, which would add an activity line per percent.
+                    onVerifyProgress: pct => _progress.StepPercent = pct);
             }
             catch (Exception ex)
             {

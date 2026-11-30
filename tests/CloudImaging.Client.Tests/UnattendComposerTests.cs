@@ -72,6 +72,12 @@ public sealed class UnattendComposerTests
     }
 
     [Fact]
+    public void TheRunner_StartsWithItsConsoleHidden_AndShowsTheProgressPanel()
+    {
+        UnattendComposer.RunnerCommand.Should().Contain(" -WindowStyle Hidden ").And.EndWith("\\Invoke-CloudImagingSetup.ps1\" -ShowProgress");
+    }
+
+    [Fact]
     public void WithWork_ExistingCommandsMoveUpAndKeepTheirOrder()
     {
         const string profile = """

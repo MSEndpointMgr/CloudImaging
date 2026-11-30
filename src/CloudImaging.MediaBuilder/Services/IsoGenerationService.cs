@@ -129,7 +129,7 @@ public sealed partial class IsoGenerationService
                 "Download both from https://learn.microsoft.com/en-us/windows-hardware/get-started/adk-install");
 
         if (MountCleanup.FindOrphanedWorkDirs().Count > 0)
-            onProgress?.Invoke("Cleaning up after an interrupted run…", 5);
+            onProgress?.Invoke("Cleaning up after an interrupted run", 5);
         await MountCleanup.SweepAsync();
 
         var workDir = Path.Combine(Path.GetTempPath(), $"{WorkDirPrefix}{Guid.NewGuid():N}");
@@ -137,12 +137,12 @@ public sealed partial class IsoGenerationService
 
         try
         {
-            onProgress?.Invoke("Staging WinPE media files…", 10);
+            onProgress?.Invoke("Staging WinPE media files", 10);
             var winPeRoot = Path.Combine(workDir, "WinPE");
             await CopyWinPeFilesAsync(adkPath, winPeRoot, architecture, ct);
 
             ct.ThrowIfCancellationRequested();
-            onProgress?.Invoke("Inserting selected boot image into WinPE media…", 45);
+            onProgress?.Invoke("Adding the boot image to the WinPE media", 45);
             var mediaWimPath = Path.Combine(winPeRoot, "media", "sources", "boot.wim");
             DiskSpaceGuard.EnsureFreeSpace(winPeRoot, new FileInfo(wimPath).Length, "stage the boot image for ISO packaging");
             File.Copy(wimPath, mediaWimPath, overwrite: true);
@@ -152,7 +152,7 @@ public sealed partial class IsoGenerationService
                 await File.WriteAllTextAsync(Path.Combine(winPeRoot, "media", UsbPreparationManifest.FileName), manifestJson, ct);
 
             ct.ThrowIfCancellationRequested();
-            onProgress?.Invoke("Building bootable ISO…", 55);
+            onProgress?.Invoke("Writing the ISO file", 55);
             var outputDir = Path.GetDirectoryName(outputIsoPath);
             if (!string.IsNullOrEmpty(outputDir))
                 Directory.CreateDirectory(outputDir);
@@ -161,7 +161,7 @@ public sealed partial class IsoGenerationService
 
             await RunMakeWinPeMediaAsync(adkPath, winPeRoot, outputIsoPath, ct);
 
-            onProgress?.Invoke("ISO file created successfully.", 100);
+            onProgress?.Invoke("ISO file created", 100);
             LogIsoGenerated(_logger, outputIsoPath);
         }
         finally
@@ -277,7 +277,7 @@ public sealed partial class IsoGenerationService
                 ?? throw new InvalidOperationException("Could not determine the current executable path.");
             var args = $"{ElevatedWorkerArg} \"{paramsFile}\" \"{progressFile}\" \"{resultFile}\" \"{cancelFile}\"";
 
-            onProgress?.Invoke("Requesting Administrator privileges…", 2);
+            onProgress?.Invoke("Requesting Administrator privileges", 2);
 
             Process elevatedProcess;
             try
