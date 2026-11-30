@@ -34,6 +34,10 @@
 - Q: Does Start imaging still remind the operator about AC power? A: No. The overlay names the OS image and says nothing about firmware; the device makes sure it is on AC power itself.
 - Q: What does a device on battery do when imaging starts? A: Every device that reports a battery, with or without a BIOS update, waits before Prepare disk until the AC adapter is connected, then continues by itself. The device shows "Connect the AC adapter" and the portal shows "Waiting for the AC adapter" on the step. The AC power pre-flight check at registration stays for devices that get a BIOS update, and Update firmware still skips the BIOS when the adapter is pulled later.
 
+### Session 2026-11-29
+
+- Q: Where does the deployment timeline show the BIOS versions? A: Under the timeline's Details, collapsed by default, as "BIOS" with "01.01.19 to 01.02.04", beside the OS image, driver set and setup profile (spec 003). The Update firmware card appears once the step has run, is named after the step and shows the device's outcome.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Update an HP model's BIOS during imaging (Priority: P1)
@@ -121,7 +125,7 @@ An Administrator sets Newer versions to Pre-production first and the pre-product
 - **FR-010**: The Client MUST run Update firmware after Configure boot when the session has a BIOS, check AC power and the installed version again, run HP's tools in a restricted PowerShell process that cannot restart the device, map HP's messages to outcomes, and never fail the session.
 - **FR-011**: Media Builder MUST add HP's tools only after the operator accepts HP's licence, download them on the operator's machine at a pinned version, and refuse files without HP's valid signature.
 - **FR-012**: The BIOS row MUST mirror a driver component row: details, release notes link from HP's driver reference catalog, version history and Roll back component. The history's current version MUST say whether its file is Stored, Downloading, Download failed or Not downloaded (while the action is Skip), never Downloads on roll back.
-- **FR-013**: The deployment timeline MUST show Update firmware with the BIOS from and to versions and the device's outcome. Start imaging MUST NOT show firmware or AC power details.
+- **FR-013**: The deployment timeline MUST show Update firmware with the BIOS from and to versions (under Details) and the device's outcome (on the step's card once it has run). Start imaging MUST NOT show firmware or AC power details.
 - **FR-014**: Changes MUST be recorded in the change log with the user. Reads need Technician, changes need Operator.
 - **FR-015**: The Client MUST hold every device that reports a battery before Format disk, with or without a BIOS update, until the AC adapter is connected, and then continue by itself. It MUST show "Connect the AC adapter" on the device and report "Waiting for the AC adapter" as the Prepare disk step's note until it continues. A power source that cannot be read MUST NOT hold imaging.
 

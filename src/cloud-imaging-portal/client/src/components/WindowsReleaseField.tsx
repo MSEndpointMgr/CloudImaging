@@ -24,7 +24,6 @@ export function WindowsReleaseField({ id, value, onChange, disabled }: { id: str
       />
       <p className="text-sm text-muted-foreground">Used to pick the driver set for each device model. Without it no drivers are installed.</p>
       {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
-      {list?.problem && <p className="text-sm text-muted-foreground">Newer releases may be missing. {list.problem}</p>}
     </div>
   );
 }

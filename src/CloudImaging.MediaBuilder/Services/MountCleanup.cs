@@ -93,14 +93,16 @@ public static class MountCleanup
     /// <param name="log">Receives one line per action, for the live log.</param>
     /// <param name="tempRoot">Folder to scan; defaults to %TEMP%. Test seam.</param>
     /// <param name="runProcess">Runs (file, arguments) and returns the exit code. Test seam.</param>
+    /// <param name="detachDiskImage">Detaches an ISO by its file path. Test seam.</param>
     /// <returns>How many orphaned folders were found.</returns>
-    public static async Task<int> SweepAsync(Action<string>? log = null, string? tempRoot = null, Func<string, string, Task<int>>? runProcess = null)
+    public static async Task<int> SweepAsync(Action<string>? log = null, string? tempRoot = null, Func<string, string, Task<int>>? runProcess = null, Func<string, Task>? detachDiskImage = null)
     {
         var orphaned = FindOrphanedWorkDirs(tempRoot);
         if (orphaned.Count == 0)
             return 0;
 
         runProcess ??= RunHiddenAsync;
+        detachDiskImage ??= DiskImageAttachment.DetachAsync;
         log?.Invoke($"Cleaning up {orphaned.Count} leftover working folder(s) from an interrupted run.");
 
         // Clears stale mount registrations that a per-folder unmount cannot.
@@ -122,7 +124,8 @@ public static class MountCleanup
                 else
                 {
                     log?.Invoke($"Detaching a disk image left attached by an interrupted run: \"{record.Path}\".");
-                    await TryRunAsync(runProcess, "powershell.exe", DismountDiskImageArguments(record.Path));
+                    try { await detachDiskImage(record.Path); }
+                    catch { /* best effort: it may already be detached */ }
                 }
             }
 
@@ -132,10 +135,6 @@ public static class MountCleanup
 
         return orphaned.Count;
     }
-
-    /// <summary>PowerShell arguments that detach <paramref name="imagePath"/>; quotes are escaped for a single-quoted literal.</summary>
-    public static string DismountDiskImageArguments(string imagePath) =>
-        $"-NoProfile -NonInteractive -Command \"Dismount-DiskImage -ImagePath '{imagePath.Replace("'", "''", StringComparison.Ordinal)}' | Out-Null\"";
 
     private static IEnumerable<MountRecord> RecordsToUndo(string dir)
     {

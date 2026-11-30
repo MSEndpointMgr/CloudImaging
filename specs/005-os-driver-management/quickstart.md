@@ -124,8 +124,8 @@ Capture into `tests/fixtures/drivers/`: `platformList.cab`, `8c26_64_11.0.24h2.c
    select the OS image. Expected: the Driver set column preselects the matched model; the other
    row shows "No match, choose a set" with a tooltip naming its baseboard. Pick the G11 model for
    it and No drivers for the matched device; the undo button returns a row to its match. The
-   Start imaging overlay lists both choices as "(chosen manually)". After start, each session
-   pins what was chosen; the timeline shows "Chosen manually by <upn>" and, for No drivers, the
+   Start imaging overlay lists no driver sets. After start, each session
+   pins what was chosen; the timeline's Details show "Chosen manually by <upn>" and, for No drivers, the
    step note without a warning.
    Then select an OS image of a newer release the model has no set for (for example 26H2).
    Expected: the matched row reads "HP EliteBook 840 G11 (25H2 set)" with an information icon

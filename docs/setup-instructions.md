@@ -847,10 +847,13 @@ the always-on-top Cloud Imaging Client window:
 
 ### Step 2: Prepare USB Media
 
-1. In **Cloud Imaging Media Builder**, select **Prepare USB Storage Device**
-2. Select the boot image to deploy
-3. Insert a USB drive (8 GB minimum, 32 GB+ recommended, USB 3.x). Under 32 GB, a warning explains that larger OS images won't be cached on the drive; preparation can still continue.
-4. Click **Prepare**; the drive will be partitioned and the WIM deployed
+1. Insert a USB drive (8 GB minimum, 32 GB+ recommended, USB 3.x). Under 32 GB, a warning explains that larger OS images won't be cached on the drive; preparation can still continue.
+2. In **Cloud Imaging Media Builder**, Home shows the drive. Click **Prepare this device**, or select **Prepare USB Storage Device** in the navigation
+3. Select the boot image to deploy
+4. Click **Prepare USB Device**, check the drive named in the confirmation, then click **Erase and prepare**; the drive is partitioned and the WIM deployed
+
+To prepare several drives, insert the next one once a drive is done: Media Builder selects it for
+you and leaves the drives it already prepared alone. Each drive still asks for its own confirmation.
 
 With a Windows RE boot image selected, the **Wi-Fi Networks** card lists the networks the chosen
 location receives. Media Builder writes them to `cloudimaging-wifi.json` on the BOOT partition,

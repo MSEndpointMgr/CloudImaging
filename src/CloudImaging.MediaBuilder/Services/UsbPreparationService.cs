@@ -1,11 +1,19 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using CloudImaging.Contracts.Models;
 using Microsoft.Extensions.Logging;
 
 namespace CloudImaging.MediaBuilder.Services;
+
+/// <summary>One step of USB preparation as the progress card shows it.</summary>
+/// <param name="Step">The step, for example "Partitioning USB device".</param>
+/// <param name="Detail">The part of the step in progress, or null.</param>
+/// <param name="Percent">Progress of the work <see cref="UsbPreparationService"/> does, 0-100; the caller places it in its own bar.</param>
+/// <param name="DriverBytesCopied">Driver bytes copied so far while driver sets are copied, in the order the files were given.</param>
+public sealed record UsbPreparationProgress(string Step, string? Detail, int Percent, long? DriverBytesCopied = null);
 
 /// <summary>
 /// Orchestrates the destructive half of the "Prepare USB Storage Device" workflow (T070, T071,
@@ -46,12 +54,15 @@ public sealed partial class UsbPreparationService
     private readonly Func<bool> _isElevated;
     private readonly Func<string, string, Process> _startElevatedProcess;
 
-    /// <summary>
-    /// Raised with the overall workflow progress (partitioning + deployment + manifest write
-    /// occupy the 60-100% band of the wider Prepare workflow, matching what
-    /// <c>PrepareStorageDeviceViewModel</c> previously computed itself for these steps).
-    /// </summary>
-    public event EventHandler<(string Message, int Percent)>? ProgressChanged;
+    /// <summary>Raised as preparation progresses, in this process or relayed from the elevated worker.</summary>
+    public event EventHandler<UsbPreparationProgress>? ProgressChanged;
+
+    // Shares of this service's 0-100: partitioning is quick and its time does not depend on size.
+    private const int PartitionEnd = 10;
+    private const int CopyEnd = 98;
+
+    // Mounting the image and writing its boot files take about as long as copying this much more.
+    private const long BootFilesWeightBytes = 256L * 1024 * 1024;
 
     /// <param name="logger">Logger for this service's diagnostic output.</param>
     /// <param name="provisioner">Partitions the target USB disk.</param>
@@ -131,14 +142,11 @@ public sealed partial class UsbPreparationService
     {
         // Undo mounts an interrupted run left behind before touching the disk; this runs elevated.
         if (MountCleanup.FindOrphanedWorkDirs().Count > 0)
-            ReportProgress("Cleaning up after an interrupted run…", 59);
+            Report("Cleaning up after an interrupted run", "Discarding what an earlier run left mounted", 0);
         await MountCleanup.SweepAsync();
 
-        ReportProgress("Partitioning USB device…", 60);
-        void OnProvisionProgress(string message, int percent) =>
-            ReportProgress(message, 60 + (int)(0.10 * percent));
         await _provisioner.ProvisionAsync(
-            p.DiskNumber, p.DiskSizeBytes, OnProvisionProgress, p.DiskLabel, ct);
+            p.DiskNumber, p.DiskSizeBytes, (detail, percent) => Report("Partitioning USB device", detail, percent * PartitionEnd / 100), p.DiskLabel, ct);
 
         // Only the disk just partitioned: any other prepared USB device plugged in has BOOT and CACHE volumes too.
         var bootDrive = _provisioner.FindBootVolumeDriveLetter(p.DiskNumber)
@@ -146,9 +154,14 @@ public sealed partial class UsbPreparationService
                 "Could not locate the BOOT partition after provisioning the USB device.");
         var cacheDrive = _provisioner.FindCacheVolumeDriveLetter(p.DiskNumber);
 
-        ReportProgress("Deploying boot image to USB…", 70);
+        // Writing the image and copying the drivers both take time in proportion to their size.
+        var driverFiles = p.DriverFiles ?? [];
+        var driverBytes = driverFiles.Sum(f => f.SizeBytes);
+        var deployWeight = new FileInfo(p.WimPath).Length + BootFilesWeightBytes;
+        var deployEnd = PartitionEnd + (int)((CopyEnd - PartitionEnd) * (deployWeight / (double)(deployWeight + driverBytes)));
+
         void OnDeployProgress(object? _, (string Message, int Percent) e) =>
-            ReportProgress(e.Message, 70 + (int)(0.28 * e.Percent));
+            Report("Writing boot image to USB", e.Message, PartitionEnd + (deployEnd - PartitionEnd) * e.Percent / 100);
         _deployer.ProgressChanged += OnDeployProgress;
         try
         {
@@ -160,7 +173,6 @@ public sealed partial class UsbPreparationService
         }
 
         // Driver files go to the CACHE partition, where the Client looks for them before downloading.
-        var driverFiles = p.DriverFiles ?? [];
         if (driverFiles.Count > 0)
         {
             if (cacheDrive is null)
@@ -168,20 +180,23 @@ public sealed partial class UsbPreparationService
                 throw new InvalidOperationException("The USB drive has no CACHE partition for the driver sets. Prepare the drive again.");
             }
 
-            ReportProgress("Copying driver sets to USB...", 98);
-            await DriverSetPreloadCopier.CopyAsync(Path.Combine(cacheDrive.TrimEnd('\\') + "\\", "CloudImagingCache"), driverFiles, (done, total) => ReportProgress($"Copying driver sets to USB ({done} of {total} files)...", 98), ct);
+            const string copyStep = "Copying driver sets to USB";
+            Report(copyStep, null, deployEnd, 0);
+            await DriverSetPreloadCopier.CopyAsync(Path.Combine(cacheDrive.TrimEnd('\\') + "\\", "CloudImagingCache"), driverFiles, copied =>
+                Report(copyStep, null, deployEnd + (int)((CopyEnd - deployEnd) * (driverBytes > 0 ? copied / (double)driverBytes : 1)), copied), ct);
         }
 
         // T071a/FR-059: persist the preparation manifest to the BOOT partition so the Client
         // can later detect a newer published boot image (T071b/FR-059a).
+        const string finishStep = "Finishing USB device";
         var wifiIncluded = p.ManagedWifiEnvelopeBase64 is not null;
         if (wifiIncluded)
         {
-            ReportProgress("Saving Wi-Fi networks to USB…", 99);
+            Report(finishStep, "Saving Wi-Fi networks", CopyEnd);
             await BootImageDeploymentService.WriteManagedWifiAsync(bootDrive, Convert.FromBase64String(p.ManagedWifiEnvelopeBase64!), ct);
         }
 
-        ReportProgress("Writing USB preparation manifest…", 99);
+        Report(finishStep, "Writing the preparation manifest", 99);
         var manifest = new UsbPreparationManifest
         {
             ManifestVersion  = UsbPreparationManifest.ManifestSchemaVersion,
@@ -212,7 +227,7 @@ public sealed partial class UsbPreparationService
         };
         await _deployer.WriteUsbPreparationManifestAsync(bootDrive, manifest, ct);
 
-        ReportProgress("USB device prepared successfully.", 100);
+        Report("USB device prepared", null, 100);
         LogComplete(_logger, bootDrive);
         return new PreparationResult(bootDrive, cacheDrive);
     }
@@ -242,7 +257,7 @@ public sealed partial class UsbPreparationService
                 ?? throw new InvalidOperationException("Could not determine the current executable path.");
             var args = $"{ElevatedWorkerArg} \"{paramsFile}\" \"{progressFile}\" \"{resultFile}\" \"{cancelFile}\"";
 
-            ReportProgress("Requesting Administrator privileges", 58);
+            Report("Requesting Administrator privileges", "Partitioning and formatting the USB device need Administrator rights", 0);
 
             Process elevatedProcess;
             try
@@ -329,16 +344,28 @@ public sealed partial class UsbPreparationService
 
         for (var i = fromLine; i < lines.Length; i++)
         {
-            var line = lines[i];
-            // Typed IPC line written by the elevated worker: "P\t{percent}\t{message}".
-            if (line.StartsWith("P\t", StringComparison.Ordinal))
-            {
-                var parts = line.Split('\t', 3);
-                if (parts.Length == 3 && int.TryParse(parts[1], out var percent))
-                    ReportProgress(parts[2], percent);
-            }
+            if (ParseProgressLine(lines[i]) is { } progress)
+                ProgressChanged?.Invoke(this, progress);
         }
         return lines.Length;
+    }
+
+    /// <summary>The worker's IPC line for a progress update: "P", percent, driver bytes, step and detail, tab-separated.</summary>
+    internal static string ProgressLine(UsbPreparationProgress progress)
+    {
+        static string OneField(string? text) => text?.ReplaceLineEndings(" ").Replace('\t', ' ') ?? string.Empty;
+        return string.Create(CultureInfo.InvariantCulture, $"P\t{progress.Percent}\t{progress.DriverBytesCopied}\t{OneField(progress.Step)}\t{OneField(progress.Detail)}");
+    }
+
+    /// <summary>Reads a line written by <see cref="ProgressLine"/>; null for any other line.</summary>
+    internal static UsbPreparationProgress? ParseProgressLine(string line)
+    {
+        var parts = line.Split('\t', 5);
+        if (parts.Length != 5 || parts[0] != "P" || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var percent))
+            return null;
+
+        long? copied = long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var bytes) ? bytes : null;
+        return new UsbPreparationProgress(parts[3], parts[4].Length > 0 ? parts[4] : null, percent, copied);
     }
 
     /// <summary>
@@ -373,7 +400,7 @@ public sealed partial class UsbPreparationService
                     catch { /* best effort — parent will just miss this tick */ }
                 }
             }
-            svc.ProgressChanged += (_, e) => Append($"P\t{e.Percent}\t{e.Message}");
+            svc.ProgressChanged += (_, e) => Append(ProgressLine(e));
 
             var result = await svc.PrepareAsync(p, cts.Token);
 
@@ -421,7 +448,8 @@ public sealed partial class UsbPreparationService
         }
     }
 
-    private void ReportProgress(string message, int percent) => ProgressChanged?.Invoke(this, (message, percent));
+    private void Report(string step, string? detail, int percent, long? driverBytesCopied = null) =>
+        ProgressChanged?.Invoke(this, new UsbPreparationProgress(step, detail, percent, driverBytesCopied));
 
     [LoggerMessage(Level = LogLevel.Information, Message = "USB device preparation complete (boot partition {BootDrive}).")]
     private static partial void LogComplete(ILogger logger, string bootDrive);

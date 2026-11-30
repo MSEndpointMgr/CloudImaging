@@ -19,6 +19,7 @@ public sealed partial class SetupRunnerScriptTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "ci-runner-" + Guid.NewGuid().ToString("N")[..8]);
     private readonly string _logPath;
     private readonly string _manifestPath;
+    private string _output = string.Empty;
 
     public SetupRunnerScriptTests()
     {
@@ -59,7 +60,7 @@ public sealed partial class SetupRunnerScriptTests : IDisposable
         File.WriteAllBytes(_manifestPath, SetupRunnerManifestBuilder.Serialize(manifest));
     }
 
-    private (int ExitCode, string[] Log) Run()
+    private (int ExitCode, string[] Log) Run(bool showProgress = false)
     {
         var start = new ProcessStartInfo("powershell.exe")
         {
@@ -70,7 +71,7 @@ public sealed partial class SetupRunnerScriptTests : IDisposable
         };
         // -Command rather than -File: on the GitHub Windows Server 2025 runners, powershell.exe -File exits 0
         // without running the script at all, even a trivial one, while -Command runs it normally.
-        var command = $"& '{RunnerPath.Replace("'", "''")}' -ManifestPath '{_manifestPath.Replace("'", "''")}' -LogPath '{_logPath.Replace("'", "''")}'; exit $LASTEXITCODE";
+        var command = $"& '{RunnerPath.Replace("'", "''")}' -ManifestPath '{_manifestPath.Replace("'", "''")}' -LogPath '{_logPath.Replace("'", "''")}'{(showProgress ? " -ShowProgress" : string.Empty)}; exit $LASTEXITCODE";
         foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command })
         {
             start.ArgumentList.Add(argument);
@@ -80,6 +81,7 @@ public sealed partial class SetupRunnerScriptTests : IDisposable
         var stdErr = process.StandardError.ReadToEndAsync();
         var stdOut = process.StandardOutput.ReadToEnd();
         process.WaitForExit(120_000).Should().BeTrue();
+        _output = stdOut + stdErr.Result;
 
         // Every run logs at least a Start or End line; without one, the runner's own output says why.
         File.Exists(_logPath).Should().BeTrue($"the runner always writes its log. Exit {process.ExitCode}. Output: {stdOut} {stdErr.Result}");
@@ -141,6 +143,30 @@ public sealed partial class SetupRunnerScriptTests : IDisposable
 
         log.Should().Contain(l => l.Contains("\"Slow\"  Failed  Stopped after 1 minute", StringComparison.Ordinal));
         log.Should().Contain(l => l.Contains("\"Next\"  Succeeded", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AnItemRunningForSeconds_IsNotCutShort_ByTheProgressShownEachSecond()
+    {
+        WriteManifest(CmdItem(1, "Inventory", "/c ping -n 4 127.0.0.1 > nul & exit 7", Stage(SetupRunnerManifestBuilder.ScriptPath(1), "a"), success: [7]));
+
+        Run().Log.Should().Contain(l => l.Contains("\"Inventory\"  Succeeded  exit 7  ", StringComparison.Ordinal) && Regex.IsMatch(l, @"  ([3-9]|\d{2,})\.\d s$"));
+    }
+
+    [Fact]
+    public void TheProgressPanel_Shows_WithoutChangingWhatRunsOrWhatIsLogged()
+    {
+        WriteManifest(
+            CmdItem(1, "Inventory", "/c ping -n 3 127.0.0.1 > nul", Stage(SetupRunnerManifestBuilder.ScriptPath(1), "a")),
+            CmdItem(2, "Bad", "/c exit 5", Stage(SetupRunnerManifestBuilder.ScriptPath(2), "b")));
+
+        var (exitCode, log) = Run(showProgress: true);
+
+        exitCode.Should().Be(0);
+        _output.Should().NotContain("progress window could not be shown", "the panel compiles and starts");
+        log.Should().HaveCount(4);
+        log.Should().Contain(l => l.Contains("1/2  Script  \"Inventory\"  Succeeded  exit 0", StringComparison.Ordinal));
+        log.Should().Contain(l => l.Contains("2/2  Script  \"Bad\"  Failed  exit 5", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -291,8 +317,11 @@ public sealed partial class SetupRunnerScriptTests : IDisposable
     {
         var text = File.ReadAllText(RunnerPath);
 
+        // The C# compiled from here-strings follows C# conventions, so the accumulation rule skips it.
+        var powerShell = Regex.Replace(text, @"@([""'])\r?\n.*?\r?\n\1@", string.Empty, RegexOptions.Singleline);
+
         text.Should().NotContain("Write-Host");
-        text.Should().NotContain(" += ");
+        powerShell.Should().NotContain(" += ");
         text.Split('\n').Should().NotContain(l => l.TrimEnd('\r').EndsWith('`'));
         text.Should().NotContain("#Requires");
     }

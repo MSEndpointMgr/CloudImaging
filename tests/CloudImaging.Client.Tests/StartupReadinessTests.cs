@@ -201,7 +201,7 @@ public sealed class StartupReadinessTests
         GatewayReachability gateway,
         Func<CancellationToken, Task<BootImageUpdateCheck>> checkUpdate,
         string? adapter = "Intel Ethernet (10.0.0.5)",
-        Func<Action<BootImageUpdateProgress>, CancellationToken, Task<bool>>? applyUpdate = null,
+        Func<Action<BootImageUpdateProgress>, CancellationToken, Task<BootImageApplyResult>>? applyUpdate = null,
         Action? restart = null) =>
         new(_ => Task.FromResult(new GatewayProbeResult(gateway, null)), false,
             findLocalDisks: () => [Disk],
@@ -255,14 +255,14 @@ public sealed class StartupReadinessTests
                 {
                     new BootImageUpdateProgress(BootImageUpdatePhase.Downloading, 50, 320_000_000, 640_000_000),
                     new BootImageUpdateProgress(BootImageUpdatePhase.Verifying, 40),
-                    new BootImageUpdateProgress(BootImageUpdatePhase.Applying, null),
+                    new BootImageUpdateProgress(BootImageUpdatePhase.Applying, 30, 192_000_000, 640_000_000),
                 })
                 {
                     report(p);
                     vm!.RestartRequired.Should().BeFalse();
                     seen.Add((vm.UpdateCheck.Detail, vm.UpdateCheck.Percent));
                 }
-                return Task.FromResult(true);
+                return Task.FromResult(BootImageApplyResult.Applied);
             },
             restart: () => restarted = true);
 
@@ -271,7 +271,7 @@ public sealed class StartupReadinessTests
         seen.Should().Equal(
             ("Downloading 2026.10.2: 320 of 640 MB", 50),
             ("Verifying 2026.10.2…", 40),
-            ("Writing 2026.10.2 to the USB drive…", null));
+            ("Writing 2026.10.2 to the USB drive…", 30));
         readiness.RestartRequired.Should().BeTrue();
         vm.RestartRequired.Should().BeTrue();
         vm.UpdateCheck.State.Should().Be(StartupCheckState.Passed);
@@ -288,7 +288,7 @@ public sealed class StartupReadinessTests
     {
         var vm = ChecksWithUpdate(GatewayReachability.Reachable,
             _ => Task.FromResult(new BootImageUpdateCheck(BootImageUpdateStatus.UpdateAvailable, "2026.10.2")),
-            applyUpdate: (_, _) => Task.FromResult(false));
+            applyUpdate: (_, _) => Task.FromResult(BootImageApplyResult.Kept));
 
         var readiness = await vm.RunAsync();
 
@@ -297,6 +297,20 @@ public sealed class StartupReadinessTests
         vm.UpdateCheck.State.Should().Be(StartupCheckState.Skipped);
         vm.UpdateCheck.Detail.Should().Be("Could not update. The current boot image is kept.");
         vm.UpdateCheck.HasBadge.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Update_ThatRemovedTheOldImage_ButCouldNotWriteTheNewOne_SaysTheDriveNeedsPreparing()
+    {
+        var vm = ChecksWithUpdate(GatewayReachability.Reachable,
+            _ => Task.FromResult(new BootImageUpdateCheck(BootImageUpdateStatus.UpdateAvailable, "2026.10.2")),
+            applyUpdate: (_, _) => Task.FromResult(BootImageApplyResult.MediaWithoutBootImage));
+
+        var readiness = await vm.RunAsync();
+
+        readiness.RestartRequired.Should().BeFalse("the drive no longer starts, so a restart is the wrong advice");
+        vm.UpdateCheck.State.Should().Be(StartupCheckState.Failed);
+        vm.UpdateCheck.Detail.Should().Be("Could not write the new boot image. Prepare the USB drive again before restarting.");
     }
 
     [Fact]

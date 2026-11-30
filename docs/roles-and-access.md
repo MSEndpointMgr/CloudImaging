@@ -140,11 +140,10 @@ catalog itself (the `/locations` page: adding or removing entries) requires Oper
 Administrator.
 
 Setup Profiles follows the catalog pattern: Technicians see the page, every profile, its versions
-and its history without edit controls, and the Start imaging overlay names the profile each device
-will get. Operators and Administrators make every change, including scripts and answer files, which
-run as SYSTEM on every targeted device. Assign Operator only to people you trust with that. Reader,
-Autopilot Approver and users without a role get no access, and the API refuses their tokens. See
-[Setup profiles](setup-profiles.md).
+and its history without edit controls. Operators and Administrators make every change, including
+scripts and answer files, which run as SYSTEM on every targeted device. Assign Operator only to
+people you trust with that. Reader, Autopilot Approver and users without a role get no access, and
+the API refuses their tokens. See [Setup profiles](setup-profiles.md).
 
 Wi-Fi passwords are never returned to the Portal, for any role. Only two callers can read them:
 Media Builder (`MediaBuilderAccess`; the Operator API refuses a Portal token on that route) while it
@@ -175,7 +174,7 @@ purpose.
 | Workflow | No role | Technician | Operator | Administrator |
 |---|---|---|---|---|
 | **Prepare USB Storage Device** | ❌ | ✅ (production boot images) | ✅ (production and pre-production boot images) | ✅ (production and pre-production boot images) |
-| **Generate Boot Image** | ❌ | ❌ (nav item disabled, with a "restricted by role" explanation) | ✅ | ✅ |
+| **Generate Boot Image** | ❌ | ❌ (hidden from Home and the navigation) | ✅ | ✅ |
 
 A newly uploaded boot image starts in **pre-production**. Only Operator and Administrator users
 see it in Prepare USB Storage Device, so they can test it on a device; it reaches Technicians, and
@@ -185,10 +184,11 @@ self-updated back to the production image while the test image exists. The Opera
 tell the Media Builder roles apart (all call it with `MediaBuilderAccess`), so hiding
 pre-production images from Technicians is a workflow guard, not an access control.
 
-A user with none of these roles can sign in but reaches no workflow at all: both the Home tiles
-and the navigation items are disabled, and the Media Builder explains that the Technician,
-Operator or Administrator role must be assigned. This matches what the Operator API would do
-anyway, since every workflow calls it and a user with no role assignment gets a `403`.
+The Media Builder only shows what the signed-in role can use. A user with none of these roles can
+sign in but reaches no workflow at all: the navigation holds only Home, which says which role to
+ask for (Technician to prepare USB devices, Operator to also generate boot images). This matches
+what the Operator API would do anyway, since every workflow calls it and a user with no role
+assignment gets a `403`.
 
 Generate Boot Image requires Operator or Administrator because it embeds the active mTLS
 boot-media certificate and branding into a new image, a higher-privilege operation than deploying
@@ -201,8 +201,9 @@ the Portal's Boot Images page, which requires Operator or Administrator on the *
 registration. A user with Operator on the Media Builder registration only can generate an image
 locally, but the Portal refuses the upload.
 
-Three independent gates control whether **Generate Boot Image** is available, and the Media
-Builder always shows the specific reason that applies:
+Three independent gates control whether **Generate Boot Image** is available. The role gate hides
+it; when the ADK or certificate gate blocks it, it is dimmed with the reason, and the **Status**
+section on Home shows the fix:
 
 1. **Role gate**: signed-in user must hold `CloudImaging.Operator` or
    `CloudImaging.Administrator` (Portal role naming reused on the Media Builder registration, same
@@ -238,8 +239,8 @@ including reading the location catalog to optionally tag the USB with a site lab
 | Reader signed in but Sessions/OS Images/Boot Images/Locations are missing from the nav and Dashboard | Expected: Reader is scoped to Dashboard + Reports only, by design |
 | Technician can't reach the Locations or Reports page (redirected to Dashboard) | Expected: managing the Locations catalog needs Operator or Administrator, Reports needs Reader, Operator or Administrator; the Header account menu's "My location" picker still works for Technician |
 | Media Builder sign-in succeeds but every API call returns 403 | Missing `CloudImaging.MediaBuilderAccess` on the **Cloud Imaging Operator API** enterprise application |
-| Media Builder shows "restricted by role" on Generate Boot Image | Signed in as Technician; generating boot images needs Operator or Administrator on the **Cloud Imaging Media Builder** enterprise application |
-| Media Builder shows an ADK-related message on Generate Boot Image | Role is fine; the Windows ADK/WinPE add-on isn't installed (or the two are mismatched versions) on this workstation |
+| Media Builder doesn't list Generate Boot Image | Signed in as Technician; generating boot images needs Operator or Administrator on the **Cloud Imaging Media Builder** enterprise application |
+| Media Builder shows "Needs the Windows ADK" on Generate Boot Image | Role is fine; the Windows ADK/WinPE add-on isn't installed (or the two are mismatched versions) on this workstation. The Windows ADK row in Status on Home links to the download |
 | Generated boot image upload in the Portal returns 403 | Operator or Administrator is assigned on the Media Builder registration but not on the Portal registration |
 
 ---

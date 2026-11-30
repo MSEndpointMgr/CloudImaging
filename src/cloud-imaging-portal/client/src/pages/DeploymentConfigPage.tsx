@@ -130,7 +130,7 @@ function maybeWarnCertExpiry(meta: CertMeta, notify: ToastContextValue['notify']
   if (!warning) return;
   const accountKey = account.homeAccountId || account.username;
   if (hasCertExpiryWarningBeenShown(accountKey, meta.thumbprintDisplay, warning.bucket)) return;
-  notify({ status: warning.urgent ? 'error' : 'info', title: warning.title, description: warning.description });
+  notify({ status: warning.urgent ? 'error' : 'warning', title: warning.title, description: warning.description });
   markCertExpiryWarningShown(accountKey, meta.thumbprintDisplay, warning.bucket);
 }
 

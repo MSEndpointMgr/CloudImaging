@@ -177,7 +177,7 @@ public sealed partial class StartupViewModel : INotifyPropertyChanged
     private readonly ManagedWifiService? _managedWifi;
     private readonly bool _wifiSupported;
     private readonly Func<CancellationToken, Task<BootImageUpdateCheck>>? _checkBootImageUpdate;
-    private readonly Func<Action<BootImageUpdateProgress>, CancellationToken, Task<bool>>? _applyBootImageUpdate;
+    private readonly Func<Action<BootImageUpdateProgress>, CancellationToken, Task<BootImageApplyResult>>? _applyBootImageUpdate;
     private readonly ILogger _logger;
     private ManagedWifiJoinResult? _wifiJoin;
     private IReadOnlyList<string> _adaptersWithoutDriver = [];
@@ -193,7 +193,7 @@ public sealed partial class StartupViewModel : INotifyPropertyChanged
     /// <param name="managedWifi">Joins the portal's Wi-Fi networks when Ethernet has no address; null on a Windows PE image.</param>
     /// <param name="wifiSupported">True on a Windows RE boot image.</param>
     /// <param name="checkBootImageUpdate">Checks for a newer boot image once the service is reachable; null hides the row.</param>
-    /// <param name="applyBootImageUpdate">Writes the newer image the check found to the media; returns true on success.</param>
+    /// <param name="applyBootImageUpdate">Writes the newer image the check found to the media.</param>
     /// <param name="restartDevice">Restart now, offered once the media holds a newer boot image.</param>
     /// <param name="findEthernetAdapter">Test seam; defaults to the first wired adapter with a routable address, or none when <paramref name="findNetworkAdapter"/> is faked.</param>
     /// <param name="findAdaptersWithoutDriver">Test seam; defaults to network devices Windows found without a driver, or none when <paramref name="findNetworkAdapter"/> is faked.</param>
@@ -207,7 +207,7 @@ public sealed partial class StartupViewModel : INotifyPropertyChanged
         ManagedWifiService? managedWifi = null,
         bool wifiSupported = false,
         Func<CancellationToken, Task<BootImageUpdateCheck>>? checkBootImageUpdate = null,
-        Func<Action<BootImageUpdateProgress>, CancellationToken, Task<bool>>? applyBootImageUpdate = null,
+        Func<Action<BootImageUpdateProgress>, CancellationToken, Task<BootImageApplyResult>>? applyBootImageUpdate = null,
         Action? restartDevice = null,
         Func<string?>? findEthernetAdapter = null,
         Func<IReadOnlyList<string>>? findAdaptersWithoutDriver = null)
@@ -288,8 +288,8 @@ public sealed partial class StartupViewModel : INotifyPropertyChanged
 
     /// <summary>
     /// Only runs once the service answered, so an offline device never waits on it. A newer image
-    /// holds startup until it is on the media. Any failure is fine: the media keeps its current boot
-    /// image, so the row never shows a failure and startup carries on.
+    /// holds startup until it is on the media. Startup carries on after any failure; the row only
+    /// shows one when the old image had to be removed and the new one could not be written.
     /// </summary>
     private async Task CheckBootImageUpdateAsync(GatewayReachability gateway, CancellationToken ct)
     {
@@ -337,19 +337,25 @@ public sealed partial class StartupViewModel : INotifyPropertyChanged
     private async Task ApplyBootImageUpdateAsync(string version)
     {
         UpdateCheck.ReportProgress($"Downloading {version}…", 0);
-        bool applied;
+        BootImageApplyResult result;
         try
         {
             // Not tied to the startup time limit: a boot image takes minutes, and a stalled download times out on its own.
-            applied = await _applyBootImageUpdate!(p => UpdateCheck.ReportProgress(DescribeProgress(version, p), p.Phase == BootImageUpdatePhase.Applying ? null : p.Percent), CancellationToken.None);
+            result = await _applyBootImageUpdate!(p => UpdateCheck.ReportProgress(DescribeProgress(version, p), p.Percent), CancellationToken.None);
         }
         catch (Exception ex)
         {
             LogUpdateCheckFailed(_logger, LoggedFailure.Reason(ex), LoggedFailure.StackTrace(ex));
-            applied = false;
+            result = BootImageApplyResult.Kept;
         }
 
-        if (!applied)
+        if (result == BootImageApplyResult.MediaWithoutBootImage)
+        {
+            UpdateCheck.Complete(StartupCheckState.Failed, "Could not write the new boot image. Prepare the USB drive again before restarting.");
+            return;
+        }
+
+        if (result != BootImageApplyResult.Applied)
         {
             UpdateCheck.Complete(StartupCheckState.Skipped, "Could not update. The current boot image is kept.");
             return;

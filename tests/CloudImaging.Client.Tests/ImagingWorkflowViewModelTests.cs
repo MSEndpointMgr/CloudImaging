@@ -204,6 +204,27 @@ public sealed class ImagingWorkflowViewModelTests
         vm.StatusMessage.Should().Be("Applying image…");
     }
 
+    [Fact]
+    public void ProgressViewModel_StatusMessage_SetOnEveryProgressTick_AddsOneActivityLine()
+    {
+        var vm = new ProgressViewModel();
+        var statusChanges = 0;
+        vm.PropertyChanged += (_, e) => statusChanges += e.PropertyName == nameof(ProgressViewModel.StatusMessage) ? 1 : 0;
+
+        // DISM reports progress several times a second and every tick sets the same status.
+        for (var tick = 0; tick < 100; tick++)
+        {
+            vm.StatusMessage = "Applying operating system image…";
+        }
+
+        vm.StatusMessage = "Applying recovery image…";
+
+        vm.LogText.Split('\n').Should().SatisfyRespectively(
+            line => line.Should().EndWith("  Applying operating system image…"),
+            line => line.Should().EndWith("  Applying recovery image…"));
+        statusChanges.Should().Be(2);
+    }
+
     // ── On-screen error detail truncation (FR-002b: no scrolling in ResultsView) ─────────────
 
     [Fact]

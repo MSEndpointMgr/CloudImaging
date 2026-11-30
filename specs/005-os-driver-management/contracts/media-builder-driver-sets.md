@@ -41,17 +41,20 @@ Preparation order (the elevated worker has no network access):
 
 1. Non-elevated: `DriverSetLinksAsync`, then download each file not already in
    `%LOCALAPPDATA%\Cloud Imaging Media Builder\Cache\drivers\<sha256>\` with the boot image
-   download's retry (3 attempts, 2 s and 4 s), verifying SHA-256. Progress: "Downloading driver
-   sets (12 of 58 files, 1.1 of 4.8 GB)". Any file still failing stops before partitioning:
+   download's retry (3 attempts, 2 s and 4 s), verifying SHA-256. Files go set by set in list
+   order, a file several sets share once. Progress card: title "Downloading driver sets", the set
+   in progress under it ("HP EliteBook 840 G11 (1 of 3)"), the amount on the right ("1.6 of 7.1
+   GB"), and one row per chosen set: Waiting, Downloading 0.4 of 2.5 GB, Downloaded. Any file
+   still failing stops before partitioning:
    "2 driver files could not be downloaded. Try again, or clear the driver sets."
 2. `PreparationParams` gains `DriverFiles: [{ sha256, fileName, sizeBytes, sourcePath }]` and
    `DriverSets` (manifest entries).
 3. Elevated worker, after formatting and the boot image: copy each file to
    `CACHE:\CloudImagingCache\drivers\<sha256>\<fileName>` while hashing, write `metadata.json`
    last, delete the entry on a mismatch and fail with "A driver file was damaged while copying to
-   the USB drive. Prepare the drive again."
-4. The manifest records `DriverSets`; the result dialog adds a line per set ("HP EliteBook 840/860
-   G11, Windows 11, version 24H2").
+   the USB drive. Prepare the drive again." The worker reports bytes copied; the card shows
+   "Copying driver sets to USB" with the same detail line and rows (Copying 1.2 of 2.5 GB, Copied).
+4. The manifest records `DriverSets`. The result dialog does not list them.
 
 The local Media Builder cache keeps driver files for 30 days after last use, like the boot image
 cache, so preparing several drives downloads once.

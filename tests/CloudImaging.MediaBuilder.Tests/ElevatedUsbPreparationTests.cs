@@ -146,4 +146,36 @@ public sealed class ElevatedUsbPreparationTests
         await act.Should().ThrowAsync<InvalidOperationException>()
             .WithMessage("*elevation was cancelled*");
     }
+
+    [Fact]
+    public void ProgressLines_CarryTheStepDetailAndDriverBytes_AcrossTheWorkerBoundary()
+    {
+        var partitioning = UsbPreparationService.ProgressLine(new UsbPreparationProgress("Partitioning USB device", "Formatting partition 1 of 2:\tBOOT\r\n(FAT32, 2.0 GB)", 4));
+        var copying = UsbPreparationService.ProgressLine(new UsbPreparationProgress("Copying driver sets to USB", null, 60, 1024));
+
+        UsbPreparationService.ParseProgressLine(partitioning).Should().Be(new UsbPreparationProgress("Partitioning USB device", "Formatting partition 1 of 2: BOOT (FAT32, 2.0 GB)", 4));
+        UsbPreparationService.ParseProgressLine(copying).Should().Be(new UsbPreparationProgress("Copying driver sets to USB", null, 60, 1024));
+        UsbPreparationService.ParseProgressLine("K").Should().BeNull();
+    }
+
+    [Fact]
+    public async Task PrepareElevatedAsync_RelaysTheWorkersSteps()
+    {
+        var steps = new List<UsbPreparationProgress>();
+        var svc = CreateService(
+            isElevatedOverride: () => false,
+            startElevatedProcessOverride: (_, args) =>
+            {
+                var files = Regex.Matches(args, "\"([^\"]+)\"").Select(m => m.Groups[1].Value).ToArray();
+                File.AppendAllText(files[1], UsbPreparationService.ProgressLine(new UsbPreparationProgress("Copying driver sets to USB", null, 60, 1024)) + Environment.NewLine);
+                File.WriteAllText(files[2], """{"Success":true,"BootDriveLetter":"E:","CacheDriveLetter":"F:"}""");
+                return Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { UseShellExecute = false, CreateNoWindow = true })!;
+            });
+        svc.ProgressChanged += (_, e) => steps.Add(e);
+
+        await svc.PrepareElevatedAsync(CreateParams());
+
+        steps[0].Step.Should().Be("Requesting Administrator privileges");
+        steps.Should().Contain(new UsbPreparationProgress("Copying driver sets to USB", null, 60, 1024));
+    }
 }

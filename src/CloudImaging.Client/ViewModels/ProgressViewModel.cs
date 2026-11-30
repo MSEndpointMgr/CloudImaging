@@ -256,12 +256,20 @@ public sealed class ProgressViewModel : INotifyPropertyChanged
     /// <summary>True when <see cref="StepPercentText"/> has a value.</summary>
     public bool HasStepPercentText => StepPercentText is not null;
 
-    /// <summary>Current headline status text, appended to <see cref="LogText"/> on every change.</summary>
+    /// <summary>
+    /// Current headline status text. A new text adds one line to <see cref="LogText"/>; setting the
+    /// text it already has does nothing, because progress callbacks set it again on every tick.
+    /// </summary>
     public string StatusMessage
     {
         get => _statusMessage;
         set
         {
+            if (string.Equals(value, _statusMessage, StringComparison.Ordinal))
+            {
+                return;
+            }
+
             _statusMessage = value;
             OnPropertyChanged();
             AppendActivity(value);

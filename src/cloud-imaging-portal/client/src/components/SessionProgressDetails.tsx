@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Check, CircleCheck, CircleMinus, CircleX, Clock, LoaderCircle, Minus, Usb, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, CircleCheck, CircleMinus, CircleX, Clock, LoaderCircle, Minus, Usb, X } from 'lucide-react';
 import { Button } from './ui/button.tsx';
 import { Tooltip } from './ui/tooltip.tsx';
 import { cn, formatDuration, formatTimestamp } from '../lib/utils.ts';
@@ -31,6 +31,8 @@ interface SessionProgressDetailsProps {
   setupProfile?: SetupProfilePin | null;
   /** The driver set the session pinned when imaging started, or why none applies. */
   driverPin?: SessionDriverPin | null;
+  /** The OS image the session deploys, as shown under Details. */
+  osImageName?: string | null;
   /** The session has ended (completed, failed or abandoned). */
   terminal?: boolean;
 }
@@ -152,19 +154,18 @@ function ItemRows({ items }: { items: ImagingStepItem[] }): React.ReactElement {
 }
 
 /**
- * Prepare setup card: which profile and version ran, what happened, and the items. Failed items
- * load straight away so a warning never hides behind a click; everything else is behind Show details.
+ * Prepare setup card, once the step has run: what happened and the items. Failed items load
+ * straight away so a warning never hides behind a click; everything else is behind Show details.
  */
-function PrepareSetupCard({ setupProfile, step, sessionId }: {
-  setupProfile: SetupProfilePin | null | undefined;
-  step: ResolvedStep | undefined;
+function PrepareSetupCard({ step, sessionId }: {
+  step: ResolvedStep;
   sessionId?: string;
-}): React.ReactElement {
+}): React.ReactElement | null {
   const [showAll, setShowAll] = React.useState(false);
   const [items, setItems] = React.useState<ImagingStepItem[] | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const listId = React.useId();
-  const counts = step?.itemCounts ?? [];
+  const counts = step.itemCounts ?? [];
   const summary = itemCountsSummary(counts);
   const totalCount = counts.reduce((sum, c) => sum + c.count, 0);
   const failedCount = counts.filter((c) => c.outcome === 'Failed').reduce((sum, c) => sum + c.count, 0);
@@ -188,12 +189,11 @@ function PrepareSetupCard({ setupProfile, step, sessionId }: {
   const sorted = items ? sortItemsFailuresFirst(items) : [];
   const shown = showAll ? sorted : sorted.filter((i) => i.outcome === 'Failed');
   const hidden = Math.max(0, totalCount - shown.length);
+  if (totalCount === 0 && step.status !== 'Failed') return null;
 
   return (
     <div className="mt-5 rounded-md border border-border bg-muted/30 p-4">
-      <p className="text-sm font-medium">
-        {setupProfile ? `Setup profile: ${setupProfile.name}, version ${String(setupProfile.version)}` : 'No setup profile'}
-      </p>
+      <p className="text-sm font-medium">{step.label}</p>
       {(summary.length > 0 || (Boolean(sessionId) && totalCount > 0)) && (
         <div className="mt-2 flex flex-wrap items-center gap-4 text-sm text-muted-foreground">
           {summary.map(({ tone, text }) => {
@@ -221,11 +221,11 @@ function PrepareSetupCard({ setupProfile, step, sessionId }: {
       {!showAll && failedCount > 0 && items !== null && hidden > 0 && (
         <p className="mt-2 text-xs text-muted-foreground">Failures are listed first; {plural(hidden, 'other item is', 'other items are')} hidden.</p>
       )}
-      {showAll && step?.itemsTruncated && <p className="mt-2 text-xs text-muted-foreground">Showing the first 1500 items.</p>}
-      {queuedCount > 0 && step?.status !== 'Failed' && (
+      {showAll && step.itemsTruncated && <p className="mt-2 text-xs text-muted-foreground">Showing the first 1500 items.</p>}
+      {queuedCount > 0 && step.status !== 'Failed' && (
         <p className="mt-2 text-xs text-muted-foreground">Specialize runs during Windows setup, after the restart, and is recorded on the device only.</p>
       )}
-      {step?.status === 'Failed' && (
+      {step.status === 'Failed' && (
         <p className="mt-2 text-xs text-muted-foreground">The device does not start Windows. Retry the deployment after fixing the profile or the OS image.</p>
       )}
     </div>
@@ -293,25 +293,23 @@ function DriverItemRows({ items }: { items: ImagingStepItem[] }): React.ReactEle
 }
 
 /**
- * Update firmware card: the BIOS the device was pinned to when it registered, and what the device
- * reported (staged, up to date, or why it was skipped). The flash itself happens at the restart,
- * after the device stops reporting.
+ * Update firmware card, once the step has run: what the device reported (staged, up to date, or why
+ * it was skipped). The flash itself happens at the restart, after the device stops reporting.
  */
-function UpdateFirmwareCard({ pin, step }: { pin: SessionDriverPin | null | undefined; step: ResolvedStep }): React.ReactElement {
-  const from = pin?.firmwareInstalledVersion ? `${pin.firmwareInstalledVersion} to ` : '';
+function UpdateFirmwareCard({ step }: { step: ResolvedStep }): React.ReactElement {
   return (
     <div className="mt-5 rounded-md border border-border bg-muted/30 p-4">
-      <p className="text-sm font-medium">{pin?.firmwareVersion ? `BIOS ${from}${pin.firmwareVersion}` : 'BIOS'}</p>
+      <p className="text-sm font-medium">{step.label}</p>
       {step.statusNote && <p className="text-sm text-muted-foreground">{step.statusNote}</p>}
     </div>
   );
 }
 
 /**
- * Install drivers card: the driver set the session pinned (or why none applied), what happened,
- * and the items. Failed items load straight away; everything else is behind Show details.
+ * Install drivers card, once the step has run: why no set applied, or what happened, and the
+ * items. Failed items load straight away; everything else is behind Show details.
  */
-function InstallDriversCard({ pin, step, sessionId }: { pin: SessionDriverPin | null | undefined; step: ResolvedStep; sessionId?: string }): React.ReactElement {
+function InstallDriversCard({ step, sessionId }: { step: ResolvedStep; sessionId?: string }): React.ReactElement | null {
   const [showAll, setShowAll] = React.useState(false);
   const [items, setItems] = React.useState<ImagingStepItem[] | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -360,18 +358,12 @@ function InstallDriversCard({ pin, step, sessionId }: { pin: SessionDriverPin | 
 
   const sorted = items ? sortItemsFailuresFirst(items) : [];
   const shown = showAll ? sorted : sorted.filter((i) => i.outcome === 'Failed');
-  // The pinned set names the card; the step's note replaces it only when no set applied.
-  const title = pin?.driverModelName && pin.driverSetVersion != null
-    ? `Driver set: ${pin.driverModelName}, ${shortRelease(pin.driverRelease)}, set ${String(pin.driverSetVersion)}`
-    : step.statusNote ?? 'No driver set';
+  if (totalCount === 0 && !step.statusNote && step.status !== 'Failed') return null;
 
   return (
     <div className="mt-5 rounded-md border border-border bg-muted/30 p-4">
-      <p className="text-sm font-medium">{title}</p>
-      {pin?.driverFallbackFrom && pin.driverSetVersion != null && (
-        <p className="text-sm text-muted-foreground">{`This model has no driver set for ${shortRelease(pin.driverFallbackFrom)} yet, so its ${shortRelease(pin.driverRelease)} set is used.`}</p>
-      )}
-      {pin?.driverChosenManually && pin.driverChosenBy && <p className="text-sm text-muted-foreground">{`Chosen manually by ${pin.driverChosenBy}`}</p>}
+      <p className="text-sm font-medium">{step.label}</p>
+      {step.statusNote && <p className="text-sm text-muted-foreground">{step.statusNote}</p>}
       {(summary.length > 0 || (Boolean(sessionId) && totalCount > 0)) && (
         <div className="mt-2 flex flex-wrap items-center gap-4 text-sm text-muted-foreground">
           {summary.map(({ tone, text }) => {
@@ -400,6 +392,59 @@ function InstallDriversCard({ pin, step, sessionId }: { pin: SessionDriverPin | 
   );
 }
 
+const FINISHED: ReadonlySet<StepStatus> = new Set(['Completed', 'Warning', 'Failed']);
+
+interface DetailItem {
+  label: string;
+  value: string;
+  notes: string[];
+}
+
+// Literal class names, so Tailwind keeps them. Four items go two by two: driver set and profile
+// names are long, and four columns wrap them mid-name.
+const DETAIL_COLUMNS: Record<number, string> = { 2: 'sm:grid-cols-2', 3: 'sm:grid-cols-2 lg:grid-cols-3', 4: 'sm:grid-cols-2' };
+
+function driverSetDetail(pin: SessionDriverPin | null | undefined): DetailItem {
+  const pinned = pin?.driverModelName && pin.driverSetVersion != null ? pin : null;
+  const notes = [
+    pinned?.driverFallbackFrom ? `This model has no driver set for ${shortRelease(pinned.driverFallbackFrom)} yet, so its ${shortRelease(pinned.driverRelease)} set is used.` : null,
+    pin?.driverChosenManually && pin.driverChosenBy ? `Chosen manually by ${pin.driverChosenBy}` : null,
+  ].filter((note): note is string => note !== null);
+  return {
+    label: 'Driver set',
+    value: pinned ? `${pinned.driverModelName ?? ''}, ${shortRelease(pinned.driverRelease)}, set ${String(pinned.driverSetVersion)}` : 'No driver set',
+    notes,
+  };
+}
+
+/** What the session uses, collapsed: it never changes during the run, so it stays out of the steps' way. */
+function DeploymentDetails({ items }: { items: DetailItem[] }): React.ReactElement | null {
+  const [open, setOpen] = React.useState(false);
+  const id = React.useId();
+  if (items.length === 0) return null;
+  return (
+    <div className="mt-3">
+      <Button variant="ghost" className="-ml-3" aria-expanded={open} aria-controls={id} onClick={() => setOpen((o) => !o)}>
+        {open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+        Details
+      </Button>
+      <div id={id}>
+        {open && (
+          <dl className={cn('mt-2 grid select-text grid-cols-1 gap-4 rounded-md border border-border bg-muted/30 p-4', DETAIL_COLUMNS[items.length])}>
+            {items.map((item) => (
+              <div key={item.label} className="min-w-0">
+                <dt className="text-xs text-muted-foreground">{item.label}</dt>
+                <dd className="mt-0.5 text-sm">{item.value}</dd>
+                {item.notes.map((note) => <dd key={note} className="mt-1 text-sm text-muted-foreground">{note}</dd>)}
+              </div>
+            ))}
+          </dl>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function SessionProgressDetails({
   overallPercent,
   currentStep,
@@ -407,6 +452,7 @@ export function SessionProgressDetails({
   sessionId,
   setupProfile,
   driverPin,
+  osImageName,
   terminal = false,
 }: SessionProgressDetailsProps): React.ReactElement {
   const now = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
@@ -468,6 +514,14 @@ export function SessionProgressDetails({
   const prepareSetup = resolved.find(step => step.name === PREPARE_SETUP);
   const installDrivers = resolved.find(step => step.name === INSTALL_DRIVERS);
   const updateFirmware = resolved.find(step => step.name === UPDATE_FIRMWARE);
+  const details: DetailItem[] = [
+    ...(osImageName ? [{ label: 'OS image', value: osImageName, notes: [] }] : []),
+    ...(installDrivers ? [driverSetDetail(driverPin)] : []),
+    ...(prepareSetup ? [{ label: 'Setup profile', value: setupProfile ? `${setupProfile.name}, version ${String(setupProfile.version)}` : 'No setup profile', notes: [] }] : []),
+    ...(updateFirmware && driverPin?.firmwareVersion
+      ? [{ label: 'BIOS', value: driverPin.firmwareInstalledVersion ? `${driverPin.firmwareInstalledVersion} to ${driverPin.firmwareVersion}` : driverPin.firmwareVersion, notes: [] }]
+      : []),
+  ];
 
   return (
     <div className="px-6 py-4">
@@ -544,9 +598,10 @@ export function SessionProgressDetails({
         ))}
       </ol>
 
-      {installDrivers && <InstallDriversCard pin={driverPin} step={installDrivers} sessionId={sessionId} />}
-      {prepareSetup && <PrepareSetupCard setupProfile={setupProfile} step={prepareSetup} sessionId={sessionId} />}
-      {updateFirmware && <UpdateFirmwareCard pin={driverPin} step={updateFirmware} />}
+      {/* A step gets a card once it has run; until then the focus card covers the running step. */}
+      {installDrivers && FINISHED.has(installDrivers.status) && <InstallDriversCard step={installDrivers} sessionId={sessionId} />}
+      {prepareSetup && FINISHED.has(prepareSetup.status) && <PrepareSetupCard step={prepareSetup} sessionId={sessionId} />}
+      {updateFirmware && FINISHED.has(updateFirmware.status) && Boolean(updateFirmware.statusNote) && <UpdateFirmwareCard step={updateFirmware} />}
 
       {/* A failed Prepare setup already explains itself in its own card. */}
       {focus && !(failed && failed.name === PREPARE_SETUP) && (
@@ -589,6 +644,8 @@ export function SessionProgressDetails({
           )}
         </div>
       )}
+
+      <DeploymentDetails items={details} />
     </div>
   );
 }

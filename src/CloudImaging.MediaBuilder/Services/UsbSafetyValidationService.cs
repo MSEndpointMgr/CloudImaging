@@ -28,13 +28,15 @@ public sealed partial class UsbSafetyValidationService
     /// <param name="BusType">Bus the disk is attached through (e.g. "USB").</param>
     /// <param name="IsRemovable">Whether Windows reports the disk's media as removable.</param>
     /// <param name="IsSystemDisk">Whether this is the disk the host OS is running from.</param>
+    /// <param name="HardwareId">Plug and Play device ID. Unlike the disk number, which Windows hands to the next device, it stays with the device; null when Windows reports none.</param>
     public sealed record DiskInfo(
         uint DiskNumber,
         string Caption,
         long SizeBytes,
         string BusType,
         bool IsRemovable,
-        bool IsSystemDisk);
+        bool IsSystemDisk,
+        string? HardwareId = null);
 
     /// <summary>Outcome of validating a disk for USB boot image deployment.</summary>
     /// <param name="Valid">True when the disk passed all safety rules.</param>
@@ -49,7 +51,7 @@ public sealed partial class UsbSafetyValidationService
         try
         {
             using var searcher = new ManagementObjectSearcher(
-                "SELECT DeviceID, Caption, Size, InterfaceType, MediaType FROM Win32_DiskDrive");
+                "SELECT DeviceID, Caption, Size, InterfaceType, MediaType, PNPDeviceID FROM Win32_DiskDrive");
             using var results  = searcher.Get();
 
             foreach (ManagementObject disk in results)
@@ -82,7 +84,8 @@ public sealed partial class UsbSafetyValidationService
                     }
                 }
 
-                disks.Add(new DiskInfo(index, caption, sizeBytes, busType, removable, IsSystemDisk(index)));
+                disks.Add(new DiskInfo(index, caption, sizeBytes, busType, removable, IsSystemDisk(index),
+                    disk["PNPDeviceID"]?.ToString() is { Length: > 0 } hardwareId ? hardwareId : null));
             }
         }
         catch (Exception ex)

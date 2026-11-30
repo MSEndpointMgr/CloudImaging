@@ -113,7 +113,6 @@ public sealed class DriverSetPreloadTests : IDisposable
         var vm = CreateViewModel();
         vm.SelectedBootImage = new PrepareStorageDeviceViewModel.BootImageChoice(Guid.NewGuid(), "v1", new BootImageDto { BootImageId = Guid.NewGuid(), Version = "1", Sha256Hash = "abc", IsActive = true });
         vm.SelectedDisk = new PrepareStorageDeviceViewModel.DiskChoice(1, "Disk 1", new UsbSafetyValidationService.DiskInfo(1, "USB", 16 * Gb, "USB", true, false), true, null);
-        vm.ConfirmErase = true;
         vm.CanPrepare.Should().BeTrue();
 
         vm.DriverSets.Load(MachineArchitecture.X64, [Set("HP", "Huge", ("a", 15 * Gb))]);
@@ -124,10 +123,75 @@ public sealed class DriverSetPreloadTests : IDisposable
     }
 
     [Fact]
-    public void TheDownloadProgressLine_CountsFilesAndGigabytes()
+    public void Amounts_UseTheUnitThatSuitsTheTotal()
     {
-        PrepareStorageDeviceViewModel.DriverDownloadText(new DriverDownloadProgress(12, 58, (long)(1.1 * Gb), (long)(4.8 * Gb)))
-            .Should().Be("Downloading driver sets (12 of 58 files, 1.1 of 4.8 GB)");
+        DriverSetSelection.FormatAmount((long)(1.6 * Gb), (long)(7.1 * Gb)).Should().Be("1.6 of 7.1 GB");
+        DriverSetSelection.FormatAmount(312L * 1024 * 1024, 612L * 1024 * 1024).Should().Be("312.0 of 612.0 MB");
+    }
+
+    // Progress per set
+
+    private static MediaBuilderDriverFile Linked(string sha, long size) =>
+        new() { Sha256 = sha, FileName = sha + ".exe", SizeBytes = size, Url = "https://storage.test/" + sha, ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(60) };
+
+    [Fact]
+    public void Files_AreHandledSetBySet_AndASharedFileOnce()
+    {
+        var progress = new DriverSetProgress([Set("HP", "840 G11", ("a", 2 * Gb), ("shared", Gb)), Set("HP", "X G2a", ("shared", Gb), ("b", Gb))]);
+
+        var ordered = progress.Plan([Linked("b", Gb), Linked("shared", Gb), Linked("a", 2 * Gb)]);
+
+        ordered.Select(f => f.Sha256).Should().Equal("a", "shared", "b");
+        progress.TotalBytes.Should().Be(4 * Gb);
+    }
+
+    [Fact]
+    public void EachSet_ShowsWhereItIs_ThroughDownloadAndCopy()
+    {
+        var progress = new DriverSetProgress([Set("HP", "840 G11", ("a", 2 * Gb), ("shared", Gb)), Set("HP", "X G2a", ("shared", Gb), ("b", Gb)), Set("HP", "ZBook", ("c", Gb))]);
+        progress.Plan([Linked("a", 2 * Gb), Linked("shared", Gb), Linked("b", Gb), Linked("c", Gb)]);
+
+        progress.ShowDownload(Gb);
+        progress.Rows.Select(r => r.StatusText).Should().Equal("Downloading 1.0 of 3.0 GB", "Waiting", "Waiting");
+        progress.Detail.Should().Be("840 G11 (1 of 3)");
+        progress.Amount.Should().Be("1.0 of 5.0 GB");
+
+        progress.ShowDownload(3 * Gb);
+        progress.Rows.Select(r => r.StatusText).Should().Equal("Downloaded", "Downloading 1.0 of 2.0 GB", "Waiting");
+        progress.Detail.Should().Be("X G2a (2 of 3)", "the shared file already counts for the second set");
+
+        progress.ShowDownload(5 * Gb);
+        progress.Rows.Should().OnlyContain(r => r.State == DriverSetProgressState.Downloaded);
+        progress.Detail.Should().BeNull();
+
+        progress.ShowCopy(4 * Gb);
+        progress.Rows.Select(r => r.State).Should().Equal(DriverSetProgressState.Copied, DriverSetProgressState.Copied, DriverSetProgressState.Copying);
+        progress.Rows[2].StatusText.Should().Be("Copying 0.0 of 1.0 GB");
+    }
+
+    [Fact]
+    public void ASetThatChangedSinceTheListLoaded_AlsoWaitsForTheFilesTheListDoesNotKnow()
+    {
+        var progress = new DriverSetProgress([Set("HP", "840 G11", ("a", Gb)), Set("HP", "X G2a", ("old", Gb))]);
+
+        var ordered = progress.Plan([Linked("a", Gb), Linked("new", 2 * Gb)]);
+        progress.ShowCopy(2 * Gb);
+
+        ordered.Select(f => f.Sha256).Should().Equal("a", "new");
+        progress.Rows[0].State.Should().Be(DriverSetProgressState.Copied);
+        progress.Rows[1].StatusText.Should().Be("Copying 1.0 of 2.0 GB", "the new file replaced the one the list showed");
+    }
+
+    [Fact]
+    public async Task TheWorkersCopy_ReportsBytes_UpToTheTotal()
+    {
+        var files = new[] { Source("softpaq"), Source("other", "sp201.exe") };
+        var reported = new List<long>();
+
+        await DriverSetPreloadCopier.CopyAsync(Path.Combine(_root, "E", "CloudImagingCache"), files, reported.Add);
+
+        reported.Should().BeInAscendingOrder().And.HaveCountGreaterThanOrEqualTo(2);
+        reported[^1].Should().Be(files.Sum(f => f.SizeBytes));
     }
 
     // Download

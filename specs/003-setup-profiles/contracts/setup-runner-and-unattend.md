@@ -133,6 +133,7 @@ Rules:
 | Per item | Verify every file's SHA-256. Mismatch or missing file: log `Failed` with "File does not match the manifest", skip the item. |
 | Launch | Restricted token without `SeShutdownPrivilege` and `SeRemoteShutdownPrivilege`, process created suspended, assigned to a job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and `JOB_OBJECT_UILIMIT_EXITWINDOWS`, resumed. Implemented in an `Add-Type` C# block compiled once per run. If the block cannot compile or the restricted token cannot be created, no item runs: each is logged `Failed` with "Not run because restarts could not be blocked on this device", because a restart inside specialize would break Windows setup. |
 | Timeout | Terminate the job (whole tree), log `Failed` with "Stopped after N minutes", continue. |
+| Progress | Started with `-ShowProgress` (the answer file's command, console hidden): a panel over the Windows setup screen, centred above Windows' spinner, on its own thread. Heading "Installing drivers and apps", or "Running Specialize scripts" while a script runs; subtitle "Device setup in progress. This can take several minutes."; one row per item (at most 8, scrolled to the running one): an empty circle while pending, a spinner with "Checking files" and then the running time ("1 min 12 s", updated about once a second by the launcher), the time it took once it succeeded, Failed once it failed. Under the rows a bar and "1 of 2 done", plus ", 1 failed" and the log path after a failure. When the panel cannot start, the console is shown again with the same progress through `Write-Progress`. The panel never changes what runs or what is logged. |
 | Result | Exit code in `successExitCodes`: `Succeeded`; otherwise `Failed`. 1641 and 3010 for scripts are `Failed` (a script must not request a restart). |
 | Continue | Always continues with the next item. |
 | Log line | `2026-10-23T10:15:02Z  2/3  Script  "Wired 802.1X for the office LAN"  Succeeded  exit 0  12.4 s` (ASCII; two spaces between fields). Start and end lines carry the profile name and version or "No setup profile". |
@@ -172,7 +173,7 @@ architecture. Output: the XML written to `<W>:\Windows\Panther\unattend.xml`.
 <RunSynchronousCommand wcm:action="add">
   <Order>1</Order>
   <Description>Cloud Imaging setup runner</Description>
-  <Path>%WINDIR%\System32\WindowsPowerShell\v1.0\powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%WINDIR%\Setup\CloudImaging\Invoke-CloudImagingSetup.ps1"</Path>
+  <Path>%WINDIR%\System32\WindowsPowerShell\v1.0\powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "%WINDIR%\Setup\CloudImaging\Invoke-CloudImagingSetup.ps1" -ShowProgress</Path>
 </RunSynchronousCommand>
 ```
 
@@ -180,7 +181,7 @@ architecture. Output: the XML written to `<W>:\Windows\Panther\unattend.xml`.
       (same elements, attributes and text; whitespace may be normalized).
 4. Serialize UTF-8 with declaration, indented.
 5. Post-condition (asserted by the step after writing and by tests): with Windows setup work,
-   exactly one `RunSynchronousCommand` whose `Path` ends with `Invoke-CloudImagingSetup.ps1"`
+   exactly one `RunSynchronousCommand` whose `Path` contains `Invoke-CloudImagingSetup.ps1"`
    exists in the whole document, with `Order` 1, in the device-architecture component; without
    Windows setup work, none.
 

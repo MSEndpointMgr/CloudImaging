@@ -14,15 +14,16 @@ registration; that requirement is unchanged and independent of the gates below (
 
 | # | Gate | Code | Allowed before | Allowed after |
 |---|---|---|---|---|
-| 1 | Generate Boot Image role gate (Home tile, nav item, Continue) | `ShellViewModel.IsGenerateBootImageAvailable`, `OperationSelectionViewModel.IsGenerateBootImageAvailable` | Adm | Adm, Ops |
+| 1 | Generate Boot Image role gate (Home task row and nav item, hidden without the role) | `ShellViewModel.CanGenerateBootImage`, `OperationSelectionViewModel.CanGenerateBootImage`; openable via `IsGenerateBootImageAvailable` | Adm | Adm, Ops |
 | 2 | Boot media certificate check runs at shell start | `ShellViewModel` constructor | Adm | Adm, Ops |
 | 3 | Pre-production boot images listed in Prepare USB Storage Device | `PrepareStorageDeviceViewModel.VisibleBootImages` | Adm | Adm, Ops |
-| 4 | Prepare USB Storage Device reachable | `IsPrepareUsbAvailable` (`HasMediaBuilderRole`) | Adm, Tech | Adm, Ops, Tech |
-| 5 | No-role state (both workflows blocked) | `HasNoRole` | not Adm and not Tech | not Adm, not Ops and not Tech |
+| 4 | Prepare USB Storage Device shown | `HasMediaBuilderRole` | Adm, Tech | Adm, Ops, Tech |
+| 5 | No-role state (both workflows hidden; Home explains how to get a role) | `HasNoRole` | not Adm and not Tech | not Adm, not Ops and not Tech |
 
-Unchanged: the ADK gate and the certificate status gate (Not configured, Access denied, Check
-failed) and their messages. Reason precedence stays: no role, role, ADK, Operator API access,
-certificate check failed, certificate missing.
+The ADK gate and the certificate status gate (Not configured, Access denied, Check failed) dim
+Generate Boot Image for a role that can use it, with the reason in place of its description:
+ADK first, then the certificate status. Home's Status section carries the fix. A role that can't
+use a workflow doesn't see it, so there is no role reason any more.
 
 Gate 2 matters: `_certificateStatus` starts as `Configured`, and the check is skipped for any user
 it is not triggered for. Opening gate 1 without gate 2 would offer generation to an Operator user
@@ -34,10 +35,10 @@ with no certificate configured (US3 AS3).
 |---|---|---|---|
 | Adm, ADK, certificate configured | Available | Available | Listed |
 | Ops, ADK, certificate configured | Available | Available | Listed |
-| Ops, no ADK | ADK reason | Available | Listed |
-| Ops, certificate missing, refused or unverifiable | Existing certificate reason | Available | Listed |
-| Tech | Restricted by role: Operator or Administrator required | Available | Not listed |
-| None | No-role reason naming Technician, Operator or Administrator | Blocked | n/a |
+| Ops, no ADK | Dimmed: `Needs the Windows ADK` | Available | Listed |
+| Ops, certificate missing, refused or unverifiable | Dimmed with the certificate reason | Available | Listed |
+| Tech | Hidden | Available | Not listed |
+| None | Hidden; Home names Technician, Operator or Administrator | Hidden | n/a |
 | Ops on Media Builder, no Ops or Adm on Portal | Generates locally; Portal upload refused with 403 | Available | Listed |
 
 ## View model API changes
@@ -74,3 +75,10 @@ with no certificate configured (US3 AS3).
 15 occurrences. All ASCII punctuation, no requirement or task identifiers (FR-039, FR-040). The
 middle dot is written as its escape here so this contract stays free of the character. No Media
 Builder test asserts on the boot image label (searched `tests/CloudImaging.MediaBuilder.Tests`).
+
+Since superseded on Home and in the navigation: what the role can't use is hidden, so the role
+reasons, tile captions and banners above are gone. Generate Boot Image's dimmed reasons are
+`Needs the Windows ADK`, `Needs a boot media certificate`, `Needs access to the Cloud Imaging
+Operator API` and `The boot media certificate could not be checked`; the no-role card says
+`Ask your Cloud Imaging administrator for the Technician role to prepare USB devices, or the
+Operator role to also generate boot images.`

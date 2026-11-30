@@ -2,9 +2,10 @@ import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, waitFor } from '@testing-library/react';
 
-const { apiFetchWithRetry, auth } = vi.hoisted(() => ({
+const { apiFetchWithRetry, auth, notify } = vi.hoisted(() => ({
   apiFetchWithRetry: vi.fn(),
   auth: { canManageCatalog: false },
+  notify: vi.fn(),
 }));
 
 vi.mock('../../../src/cloud-imaging-portal/client/src/context/authContext.tsx', () => ({
@@ -12,7 +13,7 @@ vi.mock('../../../src/cloud-imaging-portal/client/src/context/authContext.tsx', 
 }));
 
 vi.mock('../../../src/cloud-imaging-portal/client/src/context/toastContext.tsx', () => ({
-  useToast: () => ({ notify: vi.fn() }),
+  useToast: () => ({ notify }),
 }));
 
 vi.mock('../../../src/cloud-imaging-portal/client/src/lib/apiClient.ts', () => ({
@@ -68,13 +69,38 @@ describe('OS image Windows release', () => {
     expect(vi.mocked(apiClient.apiFetch)).toHaveBeenCalledWith(RELEASES_URL);
   });
 
-  it('keeps the image\'s own release, and says why newer ones may be missing', async () => {
+  it('keeps the image\'s own release when newer ones may be missing, without a note in the field', async () => {
     serveReleases(['Windows11_25H2'], 'Microsoft Graph denied reading the Windows releases.');
     render(<WindowsReleaseField id="r" value="Windows11_26H2" onChange={vi.fn()} />);
 
-    expect(await screen.findByText('Newer releases may be missing. Microsoft Graph denied reading the Windows releases.')).toBeTruthy();
     fireEvent.click(screen.getByRole('combobox', { name: 'Windows release' }));
-    expect(options()).toEqual(['Not set', 'Windows 11, version 26H2', 'Windows 11, version 25H2']);
+    await waitFor(() => expect(options()).toEqual(['Not set', 'Windows 11, version 26H2', 'Windows 11, version 25H2']));
+    expect(screen.queryByText(/may be missing/)).toBeNull();
+  });
+
+  it('warns a catalog manager when the OS Images page loads that newer releases may be missing', async () => {
+    serveReleases(['Windows11_25H2'], 'Microsoft Graph denied reading the Windows releases.');
+    await renderAs('CloudImaging.Operator');
+
+    await waitFor(() => expect(notify).toHaveBeenCalledWith({ status: 'warning', title: 'Newer Windows releases may be missing', description: 'Microsoft Graph denied reading the Windows releases.' }));
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not warn when the release list is complete', async () => {
+    serveReleases(['Windows11_26H2', 'Windows11_25H2']);
+    await renderAs('CloudImaging.Operator');
+
+    await waitFor(() => expect(vi.mocked(apiClient.apiFetch)).toHaveBeenCalledWith(RELEASES_URL));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('does not warn a user who cannot set an image\'s release', async () => {
+    serveReleases(['Windows11_25H2'], 'Microsoft Graph denied reading the Windows releases.');
+    await renderAs('CloudImaging.Technician');
+
+    expect(vi.mocked(apiClient.apiFetch)).not.toHaveBeenCalledWith(RELEASES_URL);
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it('says when the list cannot be loaded, and still offers the image\'s release', async () => {

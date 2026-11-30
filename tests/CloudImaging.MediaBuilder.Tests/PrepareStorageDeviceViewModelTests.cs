@@ -12,8 +12,8 @@ namespace CloudImaging.MediaBuilder.Tests;
 /// <summary>
 /// PrepareStorageDeviceView gating tests (FR-054, FR-055).
 ///
-/// The destructive "Prepare USB Device" action must be blocked unless a valid disk and a
-/// boot image are selected AND the technician has explicitly confirmed the data-erase.
+/// The destructive "Prepare USB Device" action is blocked unless a valid disk and a boot image are
+/// selected, and it then asks for confirmation, naming the USB device, before anything is erased.
 /// </summary>
 public sealed class PrepareStorageDeviceViewModelTests
 {
@@ -37,18 +37,66 @@ public sealed class PrepareStorageDeviceViewModelTests
     public void CanPrepare_IsFalse_WhenNothingSelected()
     {
         var vm = CreateViewModel();
-        vm.CanPrepare.Should().BeFalse("no disk, boot image, or confirmation has been provided");
+        vm.SelectedDisk = null;
+        vm.CanPrepare.Should().BeFalse("no disk or boot image has been selected");
     }
 
     [Fact]
-    public void CanPrepare_IsFalse_WhenConfirmationMissing()
+    public void Prepare_AsksFirst_NamingTheUsbDeviceAndWhatItGets()
     {
         var vm = CreateViewModel();
         vm.SelectedBootImage = CreateBootImage();
         vm.SelectedDisk = CreateValidDisk();
-        vm.ConfirmErase = false;
+        vm.EraseAndPrepareCommand.CanExecute(null).Should().BeFalse("nothing is erased before the confirmation is shown");
 
-        vm.CanPrepare.Should().BeFalse("the destructive action requires explicit confirmation (FR-055)");
+        vm.PrepareCommand.Execute(null);
+
+        vm.IsConfirmingErase.Should().BeTrue("the destructive action requires explicit confirmation (FR-055)");
+        vm.IsBusy.Should().BeFalse();
+        vm.EraseTitle.Should().Be("Erase SanDisk USB?");
+        vm.EraseMessage.Should().Be("All data on this 14.9 GB USB device is permanently erased.");
+        vm.EraseBootImage.Should().Be("v1.0.0, x64, WinPE");
+        vm.EraseDriverSets.Should().Be("None");
+        vm.EraseLocation.Should().Be("None");
+        vm.EraseAndPrepareCommand.CanExecute(null).Should().BeTrue();
+    }
+
+    [Fact]
+    public void EraseLocation_NamesTheChosenLocation()
+    {
+        var vm = CreateViewModel();
+        var locationId = Guid.NewGuid();
+        vm.SelectedLocation = new PrepareStorageDeviceViewModel.LocationChoice(locationId, "Stockholm HQ", new LocationDto { LocationId = locationId, Name = "Stockholm HQ" });
+
+        vm.EraseLocation.Should().Be("Stockholm HQ");
+    }
+
+    [Fact]
+    public void CancellingTheConfirmation_LeavesTheUsbDeviceAlone()
+    {
+        var vm = CreateViewModel();
+        vm.SelectedBootImage = CreateBootImage();
+        vm.SelectedDisk = CreateValidDisk();
+        vm.PrepareCommand.Execute(null);
+
+        vm.CancelEraseCommand.Execute(null);
+
+        vm.IsConfirmingErase.Should().BeFalse();
+        vm.IsBusy.Should().BeFalse();
+        vm.EraseAndPrepareCommand.CanExecute(null).Should().BeFalse();
+    }
+
+    [Fact]
+    public void ChoosingAnotherUsbDevice_ClosesTheConfirmation()
+    {
+        var vm = CreateViewModel();
+        vm.SelectedBootImage = CreateBootImage();
+        vm.SelectedDisk = CreateValidDisk();
+        vm.PrepareCommand.Execute(null);
+
+        vm.SelectedDisk = new(2, "Disk 2: Kingston", new UsbSafetyValidationService.DiskInfo(2, "Kingston", 32_000_000_000, "USB", true, false), true, null);
+
+        vm.IsConfirmingErase.Should().BeFalse("the confirmation names the device it erases, so another device is confirmed afresh");
     }
 
     [Fact]
@@ -57,7 +105,6 @@ public sealed class PrepareStorageDeviceViewModelTests
         var vm = CreateViewModel();
         vm.SelectedBootImage = CreateBootImage();
         vm.SelectedDisk = CreateInvalidDisk();
-        vm.ConfirmErase = true;
 
         vm.CanPrepare.Should().BeFalse("system / non-removable disks must never be selectable targets (FR-054)");
     }
@@ -67,7 +114,6 @@ public sealed class PrepareStorageDeviceViewModelTests
     {
         var vm = CreateViewModel();
         vm.SelectedDisk = CreateValidDisk();
-        vm.ConfirmErase = true;
 
         vm.CanPrepare.Should().BeFalse("a boot image must be selected before preparing media");
     }
@@ -78,9 +124,8 @@ public sealed class PrepareStorageDeviceViewModelTests
         var vm = CreateViewModel();
         vm.SelectedBootImage = CreateBootImage();
         vm.SelectedDisk = CreateValidDisk();
-        vm.ConfirmErase = true;
 
-        vm.CanPrepare.Should().BeTrue("a valid disk, a boot image, and confirmation satisfy all gates");
+        vm.CanPrepare.Should().BeTrue("a valid disk and a boot image satisfy all gates; the erase is confirmed in the next step");
     }
 
     [Fact]
@@ -176,10 +221,10 @@ public sealed class PrepareStorageDeviceViewModelTests
     }
 
     [Fact]
-    public void BootImageListStatus_VisibleImages_PromptsForTheDestructiveConfirmation()
+    public void BootImageListStatus_VisibleImages_AsksForABootImageAndAUsbDevice()
     {
         PrepareStorageDeviceViewModel.BootImageListStatus(1)
-            .Should().Be("Confirm the destructive action, then prepare the USB device.");
+            .Should().Be("Select a boot image and a USB device to begin.");
     }
 
     private static BootImageDto[] CreateCatalog() =>
@@ -253,7 +298,6 @@ public sealed class PrepareStorageDeviceViewModelTests
         vm.PrepareAsIso = true;
         vm.IsoOutputPath = Path.Combine(Path.GetTempPath(), "boot.iso");
         vm.SelectedDisk = null;
-        vm.ConfirmErase = false;
 
         vm.CanPrepare.Should().BeTrue("the ISO target never touches a disk, so no disk selection or erase confirmation is required");
     }
@@ -283,9 +327,9 @@ public sealed class PrepareStorageDeviceViewModelTests
         var vm = CreateViewModel();
         vm.SelectedBootImage = CreateBootImage();
         vm.SelectedDisk = CreateValidDisk();
-        vm.ConfirmErase = true;
 
         vm.PrepareCommand.Execute(null);
+        vm.EraseAndPrepareCommand.Execute(null);
         await WaitUntilIdleAsync(vm);
 
         vm.HasError.Should().BeTrue("preparation must fail without a signed-in Operator API session");
@@ -323,6 +367,143 @@ public sealed class PrepareStorageDeviceViewModelTests
             await Task.Delay(10);
         }
     }
+
+    // ── Footer: what Prepare does, to which target ────────────────────────────
+
+    [Fact]
+    public void Footer_NamesTheUsbDeviceItErases_AndTheBootImageItWrites()
+    {
+        var vm = CreateViewModel();
+        vm.SelectedDisk = CreateValidDisk();
+        vm.FooterText().Should().Be(("Erases ", "SanDisk USB", " (14.9 GB)."));
+
+        vm.SelectedBootImage = CreateBootImage();
+        vm.FooterText().Should().Be(("Erases ", "SanDisk USB", " (14.9 GB) and writes boot image v1.0.0 to it."));
+    }
+
+    [Fact]
+    public void Footer_SaysWhenTheUsbDeviceCantBePrepared()
+    {
+        var vm = CreateViewModel();
+        vm.SelectedDisk = CreateInvalidDisk();
+
+        vm.FooterText().Should().Be((string.Empty, "System", " can't be prepared."));
+    }
+
+    [Fact]
+    public void Footer_AsksForAUsbDevice_WhenNoneIsSelected()
+    {
+        var vm = CreateViewModel();
+        vm.SelectedDisk = null;
+
+        vm.FooterText().Should().Be(("Insert a USB device to prepare it.", string.Empty, string.Empty));
+    }
+
+    [Fact]
+    public void Footer_NamesTheIsoFile_AndWhereItIsSaved()
+    {
+        var vm = CreateViewModel(isAdkInstalled: () => true);
+        vm.PrepareAsIso = true;
+        var path = Path.Combine(Path.GetTempPath(), "boot.iso");
+        vm.IsoOutputPath = path;
+        vm.FooterText().Should().Be(("Saves ", "boot.iso", $" in {Path.GetDirectoryName(path)}."));
+
+        vm.IsoOutputPath = null;
+        vm.FooterText().Should().Be(("Choose where to save the ISO file.", string.Empty, string.Empty));
+    }
+
+    // ── Which USB device is selected after a scan ─────────────────────────────
+
+    [Fact]
+    public void ChooseDisk_SelectsTheUsbDeviceHomeOffered()
+    {
+        var a = UsbDisk(1, "A");
+        var b = UsbDisk(2, "B");
+
+        PrepareStorageDeviceViewModel.ChooseDisk([a, b], null, false, Keys(), Prepared(), b.Info).Should().Be(b);
+    }
+
+    [Fact]
+    public void ChooseDisk_KeepsTheCurrentUsbDevice_WhileItCanStillBePrepared()
+    {
+        var a = UsbDisk(1, "A");
+        var b = UsbDisk(2, "B");
+
+        PrepareStorageDeviceViewModel.ChooseDisk([a, b], b, false, Keys(a, b), Prepared(), null).Should().Be(b);
+    }
+
+    [Fact]
+    public void ChooseDisk_MovesOnToTheNextUsbDevice_OnceTheCurrentOneIsPrepared()
+    {
+        var prepared = UsbDisk(1, "A");
+        var inserted = UsbDisk(2, "B");
+
+        PrepareStorageDeviceViewModel.ChooseDisk([prepared, inserted], prepared, false, Keys(prepared), Prepared("A"), null)
+            .Should().Be(inserted, "the prepared device can stay plugged in while the next one is inserted");
+    }
+
+    [Fact]
+    public void ChooseDisk_KeepsAPreparedUsbDevice_PickedByHand()
+    {
+        var prepared = UsbDisk(1, "A");
+
+        PrepareStorageDeviceViewModel.ChooseDisk([prepared, UsbDisk(2, "B")], prepared, true, Keys(prepared), Prepared("A"), null)
+            .Should().Be(prepared, "preparing the same device again must stay possible");
+    }
+
+    [Fact]
+    public void ChooseDisk_NeverSelectsAPreparedUsbDevice_ForYou()
+    {
+        PrepareStorageDeviceViewModel.ChooseDisk([UsbDisk(1, "A")], null, false, Keys(), Prepared("A"), null).Should().BeNull();
+    }
+
+    [Fact]
+    public void ChooseDisk_PrefersANewlyInsertedUsbDevice()
+    {
+        var listed = UsbDisk(1, "A");
+        var inserted = UsbDisk(2, "B");
+
+        PrepareStorageDeviceViewModel.ChooseDisk([listed, inserted], null, false, Keys(listed), Prepared(), null).Should().Be(inserted);
+    }
+
+    [Fact]
+    public void ChooseDisk_SkipsUsbDevicesThatCantBePrepared()
+    {
+        var tooSmall = UsbDisk(1, "A") with { IsValid = false, InvalidReason = "Too small." };
+        var usable = UsbDisk(2, "B");
+
+        PrepareStorageDeviceViewModel.ChooseDisk([tooSmall, usable], null, false, Keys(), Prepared(), null).Should().Be(usable);
+    }
+
+    [Fact]
+    public void SameDisk_GoesByHardwareId_BecauseWindowsReusesDiskNumbers()
+    {
+        var disk = UsbDisk(2, "A").Info;
+
+        PrepareStorageDeviceViewModel.SameDisk(disk, disk with { HardwareId = @"USBSTOR\B" }).Should().BeFalse();
+        PrepareStorageDeviceViewModel.SameDisk(disk, disk with { DiskNumber = 3 }).Should().BeTrue();
+        PrepareStorageDeviceViewModel.SameDisk(disk with { HardwareId = null }, disk with { HardwareId = null, Caption = "Other" })
+            .Should().BeTrue("without hardware IDs the disk number is all there is");
+        PrepareStorageDeviceViewModel.SameDisk(disk, null).Should().BeFalse();
+    }
+
+    [Fact]
+    public void IsPrepared_NeedsAHardwareId()
+    {
+        var disk = UsbDisk(2, "A").Info;
+
+        PrepareStorageDeviceViewModel.IsPrepared(disk, Prepared("A")).Should().BeTrue();
+        PrepareStorageDeviceViewModel.IsPrepared(disk with { HardwareId = null }, Prepared("A")).Should().BeFalse();
+    }
+
+    private static PrepareStorageDeviceViewModel.DiskChoice UsbDisk(uint number, string hardwareId) =>
+        new(number, $"Disk {number}", new UsbSafetyValidationService.DiskInfo(
+            number, $"USB {hardwareId}", 16_000_000_000, "USB", true, false, hardwareId), true, null);
+
+    private static HashSet<string> Keys(params PrepareStorageDeviceViewModel.DiskChoice[] disks) =>
+        new(disks.Select(d => d.Info.HardwareId!), StringComparer.OrdinalIgnoreCase);
+
+    private static HashSet<string> Prepared(params string[] hardwareIds) => new(hardwareIds, StringComparer.OrdinalIgnoreCase);
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 

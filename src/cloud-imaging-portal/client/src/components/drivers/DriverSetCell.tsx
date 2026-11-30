@@ -17,43 +17,6 @@ function driverSetOptions(preview: DriverAssignmentPreview, matchedModelId: stri
 }
 
 /**
- * The Start imaging overlay's driver lines: one per distinct outcome, "2 devices: HP EliteBook
- * 840 G11", "1 device: no drivers (chosen manually)", "1 device: no match".
- */
-export function StartImagingDriverLines({ sessionIds, preview, choices }: {
-  sessionIds: string[];
-  preview: DriverAssignmentPreview;
-  choices: Readonly<Record<string, string>>;
-}): React.ReactElement | null {
-  const names = new Map(preview.options.map(o => [optionValue(o), optionLabel(o)]));
-  const lines: { label: string; manual: boolean; count: number }[] = [];
-  for (const sessionId of sessionIds) {
-    const choice = choices[sessionId];
-    const matched = preview.sessions.find(s => s.sessionId === sessionId)?.matchedModelId ?? null;
-    const manual = choice !== undefined;
-    const value = choice ?? matched;
-    const label = value === NO_DRIVERS ? 'no drivers' : value ? (names.get(value) ?? 'no match') : 'no match';
-    const line = lines.find(l => l.label === label && l.manual === manual);
-    if (line) line.count += 1;
-    else lines.push({ label, manual, count: 1 });
-  }
-  if (lines.length === 0) return null;
-  return (
-    <div className="space-y-2">
-      <p className="text-xs leading-relaxed text-muted-foreground">Driver set:</p>
-      <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-muted-foreground">
-        {lines.map(line => (
-          <li key={`${line.label}-${String(line.manual)}`}>
-            {`${line.count} device${line.count === 1 ? '' : 's'}: ${line.label}`}
-            {line.manual && <span className="font-medium"> (chosen manually)</span>}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-/**
  * One coupled device's cell in the Driver set column: the matched model, or a prompt with the
  * reason when nothing matched; a different choice can be undone back to the match.
  */

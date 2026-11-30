@@ -5,7 +5,7 @@ import { useToast } from '../context/toastContext.tsx';
 import { apiFetch, apiFetchWithRetry, extractErrorDetail } from '../lib/apiClient.ts';
 import { useSort, sortRows } from '../lib/tableSort.ts';
 import { architectureLabel, countByArchitecture, type ImageArchitecture } from '../lib/wimMetadata.ts';
-import { releaseLabel, type WindowsRelease } from '../lib/drivers.ts';
+import { releaseLabel, fetchWindowsReleases, type WindowsRelease } from '../lib/drivers.ts';
 import { Button } from '../components/ui/button.tsx';
 import { TableSkeletonRows } from '../components/ui/skeleton.tsx';
 import { Badge } from '../components/ui/badge.tsx';
@@ -89,6 +89,19 @@ export default function OsImagesPage(): React.ReactElement {
   };
 
   useEffect(() => { void loadImages(); }, []);
+
+  // Only catalog managers set an image's Windows release, so only they are told the list is incomplete.
+  useEffect(() => {
+    if (!canManageCatalog) return;
+    let cancelled = false;
+    fetchWindowsReleases()
+      .then(list => {
+        if (!cancelled && list.problem) notify({ status: 'warning', title: 'Newer Windows releases may be missing', description: list.problem });
+      })
+      // A list that cannot be read at all is reported by the release field when it is used.
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [canManageCatalog, notify]);
 
   // Only images that are not in use can be removed / selected for removal.
   const removable = images.filter(img => !img.isInUse);

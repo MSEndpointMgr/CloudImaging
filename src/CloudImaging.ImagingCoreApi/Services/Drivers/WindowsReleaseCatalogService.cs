@@ -22,6 +22,7 @@ public sealed partial class WindowsReleaseCatalogService
     private readonly IWindowsReleaseSource _source;
     private readonly TimeProvider _time;
     private readonly ILogger<WindowsReleaseCatalogService> _logger;
+    private readonly DateTimeOffset _startedAt;
 
     /// <param name="store">Driver tables, which hold the catalog row.</param>
     /// <param name="source">Microsoft's feature update catalog.</param>
@@ -33,6 +34,7 @@ public sealed partial class WindowsReleaseCatalogService
         _source = source;
         _time = time;
         _logger = logger;
+        _startedAt = time.GetUtcNow();
     }
 
     /// <summary>Offered even when Microsoft's list cannot be read.</summary>
@@ -59,8 +61,11 @@ public sealed partial class WindowsReleaseCatalogService
     private async Task<WindowsReleaseCatalogRecord> ReadStoredAsync(CancellationToken ct) =>
         (await _store.WindowsReleases.GetAsync(DriverStore.SettingsPartition, DriverStore.WindowsReleasesRow, ct))?.Value ?? new WindowsReleaseCatalogRecord();
 
+    // A restart drops the Graph token issued before a new grant, so a failure recorded before it is retried at once.
     private bool IsDue(WindowsReleaseCatalogRecord record) =>
-        record.CheckedAt is not { } checkedAt || _time.GetUtcNow() - checkedAt >= (record.LastError is null ? RefreshAge : RetryAge);
+        record.CheckedAt is not { } checkedAt
+        || (record.LastError is not null && checkedAt < _startedAt)
+        || _time.GetUtcNow() - checkedAt >= (record.LastError is null ? RefreshAge : RetryAge);
 
     private async Task<WindowsReleaseCatalogRecord> RefreshAsync(WindowsReleaseCatalogRecord record, CancellationToken ct)
     {

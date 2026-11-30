@@ -31,6 +31,11 @@
 - Q: How are scripts reordered? A: In the scripts table: type a new order number or drag a row by its handle. Order is a place in the list within each phase, so moving a script shifts the others and two scripts can never share a number.
 - Q: Where are the script environment details? A: In a Script environment dialog opened from an info icon next to the script editor, listing per phase where the installed Windows is, which native variables apply, registry, network, result, timeout, restarts and secrets.
 
+### Session 2026-11-29
+
+- Q: Should the Start imaging overlay list the setup profile each group of devices gets? A: No. The list grew with every device started, and with ten or more devices the overlay became too large. Each device gets the profile of the location on its USB media, which the Location column of Coupled Devices shows, and the deployment timeline names the profile and version that ran.
+- Q: Where does the deployment timeline name the setup profile? A: Under a Details section below the step cards, collapsed by default, beside the OS image, the driver set and the BIOS. Those never change during a deployment, so permanent cards for them made the timeline static. The Prepare setup card appears once the step has run and is named after the step; a failure still shows in its card without opening Details.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Set registry values before Autopilot runs (Priority: P1)
@@ -47,7 +52,7 @@ An operator creates the profile "Stockholm and Gothenburg", targets the Stockhol
 2. **Given** a profile targeting Stockholm HQ with three registry values, **When** a device started from media prepared for Stockholm HQ is assigned an OS image, **Then** the profile's current version is pinned on the session and later edits do not change what that device receives.
 3. **Given** a pinned profile, **When** the Client reaches the step after Install drivers (or after Apply image when no driver step exists), **Then** it writes every registry value to the applied Windows volume before Configure boot runs.
 4. **Given** a device started from media prepared for a location no profile targets, **When** a profile targets all devices, **Then** that profile is used; **When** none does, **Then** no profile work is done.
-5. **Given** a completed deployment, **When** an operator opens its timeline, **Then** a Prepare setup step shows the profile name and version and a summary of what was written.
+5. **Given** a completed deployment, **When** an operator opens its timeline, **Then** a Prepare setup step shows a summary of what was written, and the timeline's Details name the profile and version.
 
 ---
 
@@ -105,18 +110,13 @@ A script change in version 6 breaks a site. The operator opens History, expands 
 
 ---
 
-### User Story 5 - See which profile each device gets before imaging (Priority: P3)
+### User Story 5 - See which profile each device gets before imaging (Priority: P3, withdrawn)
 
-A technician selects four coupled devices and an OS image and presses Start imaging. The confirmation overlay lists which setup profile each group of devices will get, by the location on its USB media, so media prepared for the wrong location is caught before the disk is wiped.
-
-**Why this priority**: Prevents a wrong-site deployment, but the feature works without it.
-
-**Independent Test**: Couple devices from media prepared for two locations and from media without a location, start imaging, and confirm the overlay lists the right profile per group.
+Withdrawn on 2026-11-29 (see Clarifications): the Start imaging overlay lists no setup profiles, so it keeps the same size however many devices start. The Location column of Coupled Devices shows the location on each device's USB media, which decides its profile.
 
 **Acceptance Scenarios**:
 
-1. **Given** devices whose media targets different profiles, **When** Start imaging is pressed, **Then** the overlay lists each profile with its device count and no version numbers.
-2. **Given** no profiles exist, **Then** the overlay shows no profile lines.
+1. **Given** devices whose media targets different profiles, **When** Start imaging is pressed, **Then** the overlay lists no setup profiles.
 
 ### Edge Cases
 
@@ -200,8 +200,8 @@ A technician selects four coupled devices and an OS image and presses Start imag
 
 #### Devices page and timeline
 
-- **FR-037**: The Start imaging confirmation overlay MUST list, by the location on each device's USB media, which setup profile each group of devices gets, without version numbers. With no profiles it MUST show no profile lines.
-- **FR-038**: The deployment timeline MUST show a Prepare setup step with a neutral card naming the profile and version, a summary (registry values written, Offline scripts succeeded or failed, items queued for Specialize) and on request one line per item with its outcome, listing only the scripts that applied to that device. Failures MUST be listed first with the full reason in a tooltip.
+- **FR-037**: The Start imaging confirmation overlay MUST NOT list setup profiles, so it keeps the same size however many devices are started. The Location column of Coupled Devices shows the location that decides each device's profile.
+- **FR-038**: The deployment timeline MUST show a Prepare setup step and, once it has run, a neutral card named after the step with a summary (registry values written, Offline scripts succeeded or failed, items queued for Specialize) and on request one line per item with its outcome, listing only the scripts that applied to that device. Failures MUST be listed first with the full reason in a tooltip. The profile name and version MUST be shown under the timeline's Details, collapsed by default.
 - **FR-039**: A step with failures under Complete with warnings MUST show the amber warning marker and "Completed with warnings"; under Fail the deployment it MUST show the failed marker and the session MUST end as failed.
 - **FR-040**: The timeline MUST NOT assume a fixed number of steps, so deployments recorded before this feature still display correctly.
 

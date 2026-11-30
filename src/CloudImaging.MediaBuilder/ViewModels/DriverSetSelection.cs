@@ -194,6 +194,23 @@ public sealed class DriverSetSelection : INotifyPropertyChanged
         return string.Create(CultureInfo.InvariantCulture, $"{size:0.0} {units[unit]}");
     }
 
+    /// <summary>Formats progress as "1.6 of 7.1 GB", in the unit that suits the total.</summary>
+    /// <param name="done">Bytes done.</param>
+    /// <param name="total">Bytes in total.</param>
+    public static string FormatAmount(long done, long total)
+    {
+        string[] units = ["B", "KB", "MB", "GB", "TB"];
+        double scale = 1;
+        var unit = 0;
+        while (total / scale >= 1024 && unit < units.Length - 1)
+        {
+            scale *= 1024;
+            unit++;
+        }
+
+        return string.Create(CultureInfo.InvariantCulture, $"{done / scale:0.0} of {total / scale:0.0} {units[unit]}");
+    }
+
     private void OnRowChanged(object? sender, PropertyChangedEventArgs e) => SelectionChanged();
 
     private void SelectionChanged()

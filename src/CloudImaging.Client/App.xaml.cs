@@ -307,7 +307,7 @@ public partial class App : Application
     }
 
     /// <summary>DEV-ONLY: walks the boot image update through every phase in a few seconds.</summary>
-    private static async Task<bool> DevSimulateBootImageUpdateAsync(Action<BootImageUpdateProgress> onProgress, CancellationToken ct)
+    private static async Task<BootImageApplyResult> DevSimulateBootImageUpdateAsync(Action<BootImageUpdateProgress> onProgress, CancellationToken ct)
     {
         const long total = 640_000_000;
         for (var percent = 0; percent <= 100; percent += 2)
@@ -320,9 +320,12 @@ public partial class App : Application
             onProgress(new BootImageUpdateProgress(BootImageUpdatePhase.Verifying, percent));
             await Task.Delay(40, ct);
         }
-        onProgress(new BootImageUpdateProgress(BootImageUpdatePhase.Applying, null));
-        await Task.Delay(800, ct);
-        return true;
+        for (var percent = 0; percent <= 100; percent += 5)
+        {
+            onProgress(new BootImageUpdateProgress(BootImageUpdatePhase.Applying, percent, total * percent / 100, total));
+            await Task.Delay(40, ct);
+        }
+        return BootImageApplyResult.Applied;
     }
 
     /// <summary>DEV-ONLY: SessionInitView seeded with a fake session so the screen renders.</summary>

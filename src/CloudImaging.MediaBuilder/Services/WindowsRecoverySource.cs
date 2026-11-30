@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using CloudImaging.Contracts.Models;
@@ -245,47 +244,9 @@ public static class WindowsRecoverySource
             return new OpenedSource(sourcePath, null, false);
         }
 
-        var (root, wasAttached) = await AttachIsoAsync(sourcePath, ct);
+        var (root, wasAttached) = await DiskImageAttachment.AttachReadOnlyAsync(sourcePath, ct);
         var wim = Path.Combine(root, "sources", "install.wim");
         return new OpenedSource(File.Exists(wim) ? wim : null, wasAttached ? null : sourcePath, wasAttached);
-    }
-
-    private static async Task<(string Root, bool WasAttached)> AttachIsoAsync(string isoPath, CancellationToken ct)
-    {
-        var literal = isoPath.Replace("'", "''", StringComparison.Ordinal);
-        var script = $"$i = Get-DiskImage -ImagePath '{literal}'; $was = $i.Attached; if (-not $was) {{ $i = Mount-DiskImage -ImagePath '{literal}' -StorageType ISO -Access ReadOnly -PassThru }}; $l = ($i | Get-Volume).DriveLetter; \"$was|$l\"";
-        var output = await RunPowerShellAsync(script, ct);
-        var parts = output.Trim().Split('|');
-        if (parts.Length != 2 || parts[1].Length != 1)
-        {
-            throw new InvalidOperationException("Windows could not mount the ISO.");
-        }
-
-        return ($"{parts[1]}:\\", string.Equals(parts[0], "True", StringComparison.OrdinalIgnoreCase));
-    }
-
-    private static async Task<string> RunPowerShellAsync(string script, CancellationToken ct)
-    {
-        using var process = new Process
-        {
-            StartInfo = new ProcessStartInfo("powershell.exe", $"-NoProfile -NonInteractive -Command \"{script.Replace("\"", "\\\"", StringComparison.Ordinal)}\"")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            },
-        };
-        process.Start();
-        var stdout = process.StandardOutput.ReadToEndAsync(ct);
-        var stderr = process.StandardError.ReadToEndAsync(ct);
-        await process.WaitForExitAsync(ct);
-        if (process.ExitCode != 0)
-        {
-            throw new InvalidOperationException((await stderr).Trim() is { Length: > 0 } error ? error : "PowerShell failed.");
-        }
-
-        return await stdout;
     }
 
     private sealed class OpenedSource(string? installWimPath, string? isoToDetach, bool wasAlreadyAttached) : IAsyncDisposable
@@ -303,11 +264,7 @@ public static class WindowsRecoverySource
 
             try
             {
-                using var process = Process.Start(new ProcessStartInfo("powershell.exe", MountCleanup.DismountDiskImageArguments(isoToDetach)) { UseShellExecute = false, CreateNoWindow = true });
-                if (process is not null)
-                {
-                    await process.WaitForExitAsync();
-                }
+                await DiskImageAttachment.DetachAsync(isoToDetach);
             }
             catch { /* the sweep at the start of the next elevated run detaches it */ }
         }

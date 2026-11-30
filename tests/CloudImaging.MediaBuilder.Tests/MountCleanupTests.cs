@@ -11,6 +11,7 @@ public sealed class MountCleanupTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"mountcleanup-tests-{Guid.NewGuid():N}");
     private readonly List<(string File, string Args)> _ran = [];
+    private readonly List<string> _detached = [];
 
     public MountCleanupTests() => Directory.CreateDirectory(_root);
 
@@ -24,6 +25,14 @@ public sealed class MountCleanupTests : IDisposable
         _ran.Add((file, args));
         return Task.FromResult(0);
     }
+
+    private Task FakeDetach(string imagePath)
+    {
+        _detached.Add(imagePath);
+        return Task.CompletedTask;
+    }
+
+    private Task<int> Sweep() => MountCleanup.SweepAsync(tempRoot: _root, runProcess: FakeRun, detachDiskImage: FakeDetach);
 
     private string NewWorkDir(string prefix, string? ownerMarker)
     {
@@ -63,13 +72,14 @@ public sealed class MountCleanupTests : IDisposable
         MountCleanup.RecordWimMount(dead, Path.Combine(dead, "Mount"));
         MountCleanup.RecordDiskImage(dead, @"D:\ISO\Win11 O'Brien.iso");
 
-        var count = await MountCleanup.SweepAsync(tempRoot: _root, runProcess: FakeRun);
+        var count = await Sweep();
 
         count.Should().Be(1);
         Directory.Exists(dead).Should().BeFalse();
         _ran.Should().Contain(r => r.Args == "/Cleanup-Mountpoints");
         _ran.Should().Contain(r => r.File == "dism.exe" && r.Args.Contains("/Unmount-Image") && r.Args.Contains(Path.Combine(dead, "Mount")) && r.Args.Contains("/Discard"));
-        _ran.Should().Contain(r => r.File == "powershell.exe" && r.Args.Contains("'D:\\ISO\\Win11 O''Brien.iso'"));
+        _detached.Should().Equal(@"D:\ISO\Win11 O'Brien.iso");
+        _ran.Should().NotContain(r => r.File == "powershell.exe", "endpoint privilege managers can block the Media Builder from starting it");
     }
 
     [Fact]
@@ -78,7 +88,7 @@ public sealed class MountCleanupTests : IDisposable
         var live = NewWorkDir("ci-deploy-", LiveOwner());
         MountCleanup.RecordWimMount(live, Path.Combine(live, "Mount"));
 
-        var count = await MountCleanup.SweepAsync(tempRoot: _root, runProcess: FakeRun);
+        var count = await Sweep();
 
         count.Should().Be(0);
         Directory.Exists(live).Should().BeTrue();
@@ -92,7 +102,7 @@ public sealed class MountCleanupTests : IDisposable
         Directory.CreateDirectory(Path.Combine(generation, "Mount"));
         var deploy = NewWorkDir("ci-deploy-mount-", ownerMarker: null);
 
-        await MountCleanup.SweepAsync(tempRoot: _root, runProcess: FakeRun);
+        await Sweep();
 
         _ran.Should().Contain(r => r.Args.Contains(Path.Combine(generation, "Mount")));
         _ran.Should().Contain(r => r.Args.Contains($"/MountDir:\"{deploy}\""));
@@ -105,8 +115,15 @@ public sealed class MountCleanupTests : IDisposable
     {
         var ipc = NewWorkDir("ci-elevated-", DeadOwner);
 
-        (await MountCleanup.SweepAsync(tempRoot: _root, runProcess: FakeRun)).Should().Be(0);
+        (await Sweep()).Should().Be(0);
         Directory.Exists(ipc).Should().BeTrue();
+    }
+
+    [Fact]
+    public void DiskImagePath_EscapesBackslashesInsideTheQuotedKey()
+    {
+        DiskImageAttachment.ObjectPath(@"C:\Users\Jamie\Downloads\Win11 O'Brien.iso")
+            .Should().Be(@"\\.\root\Microsoft\Windows\Storage:MSFT_DiskImage.ImagePath=""C:\\Users\\Jamie\\Downloads\\Win11 O'Brien.iso"",StorageType=1");
     }
 
     [Fact]

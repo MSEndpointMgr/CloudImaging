@@ -9,7 +9,9 @@
     Specialize scripts. Every item runs with a restricted token that has no shutdown
     privileges, inside a kill-on-close job that also blocks ExitWindows, so nothing it starts can
     restart the device in the middle of Windows setup. Items that time out are stopped with their
-    whole process tree. A failed item never stops the next one.
+    whole process tree. A failed item never stops the next one. With -ShowProgress a panel over the
+    Windows setup screen lists every item: a running item counts its time, a finished one keeps the
+    time it took. When the panel cannot start, the console shows the same progress instead.
 
     One ASCII line per item is written to the log, which is never deleted. Everything that was
     staged is removed afterwards, also after a failure, together with the folders a vendor
@@ -22,19 +24,25 @@
 .PARAMETER LogPath
     Path of the log file. Its folder is created when missing.
 
+.PARAMETER ShowProgress
+    Shows the progress panel over the Windows setup screen. The answer file starts the runner with its
+    console hidden and this switch set.
+
 .EXAMPLE
-    powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\Windows\Setup\CloudImaging\Invoke-CloudImagingSetup.ps1"
+    powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\Windows\Setup\CloudImaging\Invoke-CloudImagingSetup.ps1" -ShowProgress
 
 .NOTES
     FileName:    Invoke-CloudImagingSetup.ps1
     Author:      MSEndpointMgr
     Contact:     @MSEndpointMgr
     Created:     2026-10-23
-    Updated:     2026-10-29
+    Updated:     2026-11-29
 
     Version history:
     1.0.0 - (2026-10-23) Initial version.
     1.1.0 - (2026-10-29) Removes staging folders left empty after cleanup, outside the Windows folder.
+    1.2.0 - (2026-11-29) Shows the item position, how long the running item has run and its time limit.
+    1.3.0 - (2026-11-29) Progress panel over the Windows setup screen with -ShowProgress.
 #>
 [CmdletBinding()]
 param (
@@ -43,7 +51,9 @@ param (
     [string] $ManifestPath = "$($env:WINDIR)\Setup\CloudImaging\manifest.json",
     [Parameter(Mandatory = $false, HelpMessage = "Path of the log file; its folder is created when missing.")]
     [ValidateNotNullOrEmpty()]
-    [string] $LogPath = "$($env:WINDIR)\Logs\CloudImaging\SetupRunner.log"
+    [string] $LogPath = "$($env:WINDIR)\Logs\CloudImaging\SetupRunner.log",
+    [Parameter(Mandatory = $false, HelpMessage = "Shows the progress panel over the Windows setup screen.")]
+    [switch] $ShowProgress
 )
 Begin {
     $Timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
@@ -56,6 +66,10 @@ Begin {
     $ProfileLabel = "No setup profile"
     $GuardReady = $false
     $CleanedUp = $false
+    $ItemStatus = ""
+    $ItemPercent = 0
+    $ItemLimitMinutes = 0
+    $Panel = $null
     $SystemRoot = [System.IO.Path]::GetFullPath("$($env:SystemDrive)\")
     $LogFolder = [System.IO.Path]::GetFullPath((Split-Path -Path $LogPath -Parent))
 
@@ -146,6 +160,28 @@ Begin {
         }
     }
 
+    # The launcher calls this about once a second, so a vendor installer that runs for minutes does not look stuck.
+    $ShowRunning = [Action[int]] {
+        param ([int] $Seconds)
+        $Elapsed = Format-Elapsed -Seconds $Seconds
+        Write-Progress -Activity "Cloud Imaging setup" -Status $ItemStatus -CurrentOperation "Running for $($Elapsed) (time limit $($ItemLimitMinutes) min)" -PercentComplete $ItemPercent
+        if ($null -ne $Panel) {
+            $Panel.Update($Position - 1, [CloudImagingSetup.ItemState]::Running, $Elapsed)
+        }
+    }
+
+    function Format-Elapsed {
+        param (
+            [Parameter(Mandatory = $true, HelpMessage = "Whole seconds an item has run.")]
+            [ValidateRange(0, 2147483647)]
+            [int] $Seconds
+        )
+        if ($Seconds -lt 60) {
+            return "$($Seconds) s"
+        }
+        return "$([Math]::Floor($Seconds / 60)) min $($Seconds % 60) s"
+    }
+
     $LauncherSource = @"
 using System;
 using System.Runtime.InteropServices;
@@ -175,7 +211,8 @@ namespace CloudImagingSetup
         }
 
         // Returns the exit code, -1 when the job could not be set up, or -2 after a timeout.
-        public static int Run(string commandLine, string workingDirectory, int timeoutSeconds)
+        // onSecond gets the seconds the item has run, about once a second.
+        public static int Run(string commandLine, string workingDirectory, int timeoutSeconds, Action<int> onSecond)
         {
             IntPtr job = CreateJobObject(IntPtr.Zero, null);
             if (job == IntPtr.Zero) return -1;
@@ -201,11 +238,19 @@ namespace CloudImagingSetup
                     return -1;
                 }
                 ResumeThread(process.hThread);
-                if (WaitForSingleObject(process.hProcess, (uint)timeoutSeconds * 1000) == 0x00000102)
+                long limit = (long)timeoutSeconds * 1000;
+                System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+                while (WaitForSingleObject(process.hProcess, (uint)Math.Max(0L, Math.Min(1000L, limit - clock.ElapsedMilliseconds))) == 0x00000102)
                 {
-                    TerminateJobObject(job, 1);
-                    WaitForSingleObject(process.hProcess, 5000);
-                    return -2;
+                    if (clock.ElapsedMilliseconds >= limit)
+                    {
+                        TerminateJobObject(job, 1);
+                        WaitForSingleObject(process.hProcess, 5000);
+                        return -2;
+                    }
+
+                    // Progress only: an exception escaping here would close the job and kill the item.
+                    try { if (onSecond != null) onSecond((int)(clock.ElapsedMilliseconds / 1000)); } catch { }
                 }
                 uint exitCode;
                 GetExitCodeProcess(process.hProcess, out exitCode);
@@ -278,8 +323,397 @@ namespace CloudImagingSetup
         [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
         [DllImport("kernel32.dll", SetLastError = true)] private static extern bool TerminateProcess(IntPtr process, uint exitCode);
     }
+
+    public static class ConsoleWindow
+    {
+        // Brings back the console the answer file started hidden, when the progress panel cannot take its place.
+        public static void Show()
+        {
+            IntPtr window = GetConsoleWindow();
+            if (window != IntPtr.Zero) ShowWindow(window, 5);
+        }
+
+        [DllImport("kernel32.dll")] private static extern IntPtr GetConsoleWindow();
+        [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr window, int command);
+    }
 }
 "@
+
+    # Compiled on its own, so a problem with the panel can never stop the guard or the items.
+    $PanelSource = @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace CloudImagingSetup
+{
+    public enum ItemState { Pending, Checking, Running, Succeeded, Failed }
+
+    public sealed class ProgressPanel
+    {
+        internal const int MaxRows = 8;
+        internal const string Subtitle = "Device setup in progress. This can take several minutes.";
+        internal readonly string[] Names;
+        internal readonly string[] Headings;
+        internal readonly string LogNote;
+        private readonly object gate = new object();
+        private readonly ItemState[] states;
+        private readonly string[] values;
+        private readonly ManualResetEvent shown = new ManualResetEvent(false);
+        private Thread thread;
+        private PanelForm form;
+        private string error;
+
+        private ProgressPanel(string[] names, string[] headings, string logPath)
+        {
+            Names = names;
+            Headings = headings;
+            LogNote = "Details are in " + logPath;
+            states = new ItemState[names.Length];
+            values = new string[names.Length];
+        }
+
+        // The panel gets its own thread, so it keeps drawing while the runner waits on an item.
+        public static ProgressPanel Show(string[] names, string[] headings, string logPath)
+        {
+            ProgressPanel panel = new ProgressPanel(names, headings, logPath);
+            panel.thread = new Thread(panel.Run);
+            panel.thread.IsBackground = true;
+            panel.thread.SetApartmentState(ApartmentState.STA);
+            panel.thread.Start();
+            if (!panel.shown.WaitOne(10000) || panel.form == null)
+            {
+                panel.Close();
+                throw new InvalidOperationException(panel.error ?? "The window did not appear within 10 seconds.");
+            }
+            return panel;
+        }
+
+        public void Update(int index, ItemState state, string value)
+        {
+            lock (gate)
+            {
+                states[index] = state;
+                values[index] = value;
+            }
+        }
+
+        public void Close()
+        {
+            PanelForm current = form;
+            try
+            {
+                if (current != null && current.IsHandleCreated) current.BeginInvoke(new MethodInvoker(current.Close));
+            }
+            catch (InvalidOperationException)
+            {
+            }
+            thread.Join(3000);
+        }
+
+        internal void Read(out ItemState[] stateCopy, out string[] valueCopy)
+        {
+            lock (gate)
+            {
+                stateCopy = (ItemState[])states.Clone();
+                valueCopy = (string[])values.Clone();
+            }
+        }
+
+        private void Run()
+        {
+            try
+            {
+                // Drawn at the display's own resolution instead of being scaled up from 96 DPI.
+                SetThreadDpiAwarenessContext(new IntPtr(-4));
+                try { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException); } catch (InvalidOperationException) { }
+                Application.ThreadException += delegate { PanelForm broken = form; if (broken != null) broken.Close(); };
+                PanelForm created = new PanelForm(this);
+                created.Shown += delegate { form = created; shown.Set(); };
+                Application.Run(created);
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
+            finally
+            {
+                shown.Set();
+            }
+        }
+
+        [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    }
+
+    internal sealed class PanelForm : Form
+    {
+        private static readonly Color Card = Color.FromArgb(0x2B, 0x2B, 0x2B);
+        private static readonly Color Stroke = Color.FromArgb(0x3C, 0x3C, 0x3C);
+        private static readonly Color Divider = Color.FromArgb(0x3A, 0x3A, 0x3A);
+        private static readonly Color Primary = Color.FromArgb(0xFF, 0xFF, 0xFF);
+        private static readonly Color Secondary = Color.FromArgb(0xC5, 0xC5, 0xC5);
+        private static readonly Color Tertiary = Color.FromArgb(0x8B, 0x8B, 0x8B);
+        private static readonly Color Track = Color.FromArgb(0x48, 0x48, 0x48);
+        private static readonly Color Accent = Color.FromArgb(0x60, 0xCD, 0xFF);
+        private static readonly Color Success = Color.FromArgb(0x6C, 0xCB, 0x5F);
+        private static readonly Color Critical = Color.FromArgb(0xFF, 0x99, 0xA4);
+        private static readonly Color Mark = Color.FromArgb(0x1C, 0x1C, 0x1C);
+        private const TextFormatFlags Line = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        private const TextFormatFlags Value = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.Right | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        private readonly ProgressPanel panel;
+        private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+        private float scale = 1f;
+        private bool roundedByWindows;
+        private Font titleFont;
+        private Font textFont;
+        private Font smallFont;
+
+        public PanelForm(ProgressPanel panel)
+        {
+            this.panel = panel;
+            Text = "Cloud Imaging setup";
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            BackColor = Card;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            timer.Interval = 33;
+            timer.Tick += delegate { Arrange(); Invalidate(); };
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams parameters = base.CreateParams;
+                parameters.ClassStyle |= 0x20000;
+                return parameters;
+            }
+        }
+
+        // Never takes the focus from Windows setup or from an installer's own window.
+        protected override bool ShowWithoutActivation
+        {
+            get { return true; }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            uint dpi = GetDpiForWindow(Handle);
+            SetScale(dpi == 0 ? 96 : (int)dpi);
+
+            // Windows 11 rounds the corners and draws the border; elsewhere the border is painted.
+            int round = 2;
+            roundedByWindows = DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int)) == 0;
+            if (roundedByWindows)
+            {
+                int border = ColorTranslator.ToWin32(Stroke);
+                DwmSetWindowAttribute(Handle, 34, ref border, sizeof(int));
+            }
+            Arrange();
+            timer.Start();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            // A graphics driver that installs can change the display's scaling while the panel is up.
+            if (m.Msg == 0x02E0)
+            {
+                SetScale((int)(m.WParam.ToInt64() & 0xFFFF));
+                Arrange();
+                Invalidate();
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                timer.Dispose();
+                DisposeFonts();
+            }
+            base.Dispose(disposing);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            ItemState[] states;
+            string[] values;
+            panel.Read(out states, out values);
+            Graphics g = e.Graphics;
+            g.Clear(Card);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (!roundedByWindows)
+            {
+                using (Pen pen = new Pen(Stroke))
+                {
+                    g.DrawRectangle(pen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+                }
+            }
+
+            // The heading and the visible rows follow the item in progress, else the next one to run.
+            int current = Array.FindIndex(states, s => s == ItemState.Checking || s == ItemState.Running);
+            if (current < 0) current = Array.IndexOf(states, ItemState.Pending);
+            if (current < 0) current = states.Length - 1;
+            int rows = Math.Min(states.Length, ProgressPanel.MaxRows);
+            int first = Math.Max(0, Math.Min(current - 2, states.Length - rows));
+            int left = S(28);
+            int width = ClientSize.Width - 2 * left;
+            int y = S(24);
+            TextRenderer.DrawText(g, panel.Headings[current], titleFont, new Rectangle(left, y, width, S(28)), Primary, Line);
+            y += S(32);
+            TextRenderer.DrawText(g, ProgressPanel.Subtitle, textFont, new Rectangle(left, y, width, S(20)), Secondary, Line);
+            y += S(36);
+            using (SolidBrush divider = new SolidBrush(Divider))
+            {
+                for (int i = first; i < first + rows; i++)
+                {
+                    g.FillRectangle(divider, left, y, width, Math.Max(1, S(1)));
+                    DrawIcon(g, states[i], new Rectangle(left, y + (S(44) - S(18)) / 2, S(18), S(18)));
+                    string value = values[i] ?? string.Empty;
+                    int valueWidth = value.Length == 0 ? 0 : TextRenderer.MeasureText(g, value, textFont, Size.Empty, Value).Width + S(2);
+                    int nameWidth = width - S(30) - (valueWidth == 0 ? 0 : valueWidth + S(16));
+                    TextRenderer.DrawText(g, panel.Names[i], textFont, new Rectangle(left + S(30), y, nameWidth, S(44)), states[i] == ItemState.Pending ? Secondary : Primary, Line);
+                    if (valueWidth > 0)
+                    {
+                        TextRenderer.DrawText(g, value, textFont, new Rectangle(left + width - valueWidth, y, valueWidth, S(44)), states[i] == ItemState.Failed ? Critical : Secondary, Value);
+                    }
+                    y += S(44);
+                }
+            }
+
+            int finished = 0;
+            int failed = 0;
+            foreach (ItemState state in states)
+            {
+                if (state == ItemState.Succeeded || state == ItemState.Failed) finished++;
+                if (state == ItemState.Failed) failed++;
+            }
+            y += S(16);
+            FillBar(g, Track, new RectangleF(left, y, width, S(4)));
+            if (finished > 0) FillBar(g, Accent, new RectangleF(left, y, width * finished / (float)states.Length, S(4)));
+            y += S(12);
+            string count = finished + " of " + states.Length + " done" + (failed > 0 ? ", " + failed + " failed" : string.Empty);
+            TextRenderer.DrawText(g, count, smallFont, new Rectangle(left, y, width, S(18)), Secondary, Line);
+            if (failed > 0) TextRenderer.DrawText(g, panel.LogNote, smallFont, new Rectangle(left, y + S(18), width, S(18)), Secondary, Line);
+        }
+
+        private int S(int value)
+        {
+            return (int)Math.Round(value * scale);
+        }
+
+        private void SetScale(int dpi)
+        {
+            scale = dpi / 96f;
+            DisposeFonts();
+            titleFont = new Font("Segoe UI Semibold", 20f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
+            textFont = new Font("Segoe UI", 14f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
+            smallFont = new Font("Segoe UI", 13f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+
+        private void DisposeFonts()
+        {
+            if (titleFont != null) titleFont.Dispose();
+            if (textFont != null) textFont.Dispose();
+            if (smallFont != null) smallFont.Dispose();
+        }
+
+        // Centred above Windows' own spinner and Getting ready, which sit in the lower quarter of the screen.
+        private void Arrange()
+        {
+            ItemState[] states;
+            string[] values;
+            panel.Read(out states, out values);
+            int rows = Math.Min(states.Length, ProgressPanel.MaxRows);
+            int height = S(24 + 32 + 36 + 16 + 12 + 18 + 22) + rows * S(44) + (Array.IndexOf(states, ItemState.Failed) >= 0 ? S(18) : 0);
+            Rectangle screen = Screen.FromPoint(Point.Empty).Bounds;
+            int width = Math.Min(S(560), screen.Width - S(32));
+            int top = Math.Min(screen.Top + screen.Height * 42 / 100 - height / 2, screen.Top + screen.Height * 68 / 100 - height);
+            Rectangle bounds = new Rectangle(screen.Left + (screen.Width - width) / 2, Math.Max(screen.Top + S(16), top), width, height);
+            if (Bounds != bounds) Bounds = bounds;
+        }
+
+        // Icons are drawn on the same 24-unit grid as the portal's.
+        private void DrawIcon(Graphics g, ItemState state, Rectangle r)
+        {
+            float u = r.Width / 24f;
+            if (state == ItemState.Succeeded || state == ItemState.Failed)
+            {
+                using (SolidBrush fill = new SolidBrush(state == ItemState.Succeeded ? Success : Critical))
+                {
+                    g.FillEllipse(fill, r.X + 2 * u, r.Y + 2 * u, 20 * u, 20 * u);
+                }
+                using (Pen mark = new Pen(Mark, 2 * u))
+                {
+                    mark.StartCap = LineCap.Round;
+                    mark.EndCap = LineCap.Round;
+                    mark.LineJoin = LineJoin.Round;
+                    if (state == ItemState.Succeeded)
+                    {
+                        g.DrawLines(mark, new PointF[] { At(r, u, 7.5f, 12.3f), At(r, u, 10.5f, 15.3f), At(r, u, 16.5f, 9f) });
+                    }
+                    else
+                    {
+                        g.DrawLine(mark, At(r, u, 8.7f, 8.7f), At(r, u, 15.3f, 15.3f));
+                        g.DrawLine(mark, At(r, u, 15.3f, 8.7f), At(r, u, 8.7f, 15.3f));
+                    }
+                }
+            }
+            else if (state == ItemState.Pending)
+            {
+                using (Pen ring = new Pen(Tertiary, 1.6f * u))
+                {
+                    g.DrawEllipse(ring, r.X + 2.8f * u, r.Y + 2.8f * u, 18.4f * u, 18.4f * u);
+                }
+            }
+            else
+            {
+                RectangleF circle = new RectangleF(r.X + 4 * u, r.Y + 4 * u, 16 * u, 16 * u);
+                using (Pen track = new Pen(Track, 2.4f * u))
+                {
+                    g.DrawEllipse(track, circle);
+                }
+                using (Pen arc = new Pen(Accent, 2.4f * u))
+                {
+                    arc.StartCap = LineCap.Round;
+                    arc.EndCap = LineCap.Round;
+                    g.DrawArc(arc, circle, (Environment.TickCount % 1000) * 0.36f - 90f, 90f);
+                }
+            }
+        }
+
+        private static PointF At(Rectangle r, float u, float x, float y)
+        {
+            return new PointF(r.X + x * u, r.Y + y * u);
+        }
+
+        private static void FillBar(Graphics g, Color color, RectangleF r)
+        {
+            float d = r.Height;
+            float right = r.X + Math.Max(r.Width, d);
+            using (GraphicsPath path = new GraphicsPath())
+            using (SolidBrush brush = new SolidBrush(color))
+            {
+                path.AddArc(r.X, r.Y, d, d, 90, 180);
+                path.AddArc(right - d, r.Y, d, d, 270, 180);
+                path.CloseFigure();
+                g.FillPath(brush, path);
+            }
+        }
+
+        [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr window);
+        [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+    }
+}
+'@
 }
 Process {
     try {
@@ -323,9 +757,24 @@ Process {
             $GuardReady = $false
         }
 
+        # During Windows setup the panel takes the place of the hidden console, which comes back when the panel cannot start.
+        if ($ShowProgress -and $GuardReady -and $Items.Count -gt 0) {
+            try {
+                Add-Type -TypeDefinition $PanelSource -ReferencedAssemblies System.Windows.Forms, System.Drawing -Language CSharp -ErrorAction Stop
+                $Panel = [CloudImagingSetup.ProgressPanel]::Show([string[]]@($Items | ForEach-Object { "$($_.name)" }), [string[]]@($Items | ForEach-Object { if ($_.kind -eq "Script") { "Running Specialize scripts" } else { "Installing drivers and apps" } }), $LogPath)
+            }
+            catch [System.Exception] {
+                Write-Warning -Message "The progress window could not be shown: $($_.Exception.Message)"
+                [CloudImagingSetup.ConsoleWindow]::Show()
+            }
+        }
+
         foreach ($Item in $Items) {
             $Position++
-            Write-Progress -Activity "Cloud Imaging setup" -Status "$($Item.name)" -PercentComplete (($Position - 1) * 100 / [Math]::Max(1, $Items.Count))
+            $ItemStatus = "$($Item.name) ($($Position) of $($Items.Count))"
+            $ItemPercent = ($Position - 1) * 100 / [Math]::Max(1, $Items.Count)
+            $ItemLimitMinutes = [int][Math]::Ceiling([int]$Item.timeoutSeconds / 60)
+            Write-Progress -Activity "Cloud Imaging setup" -Status $ItemStatus -PercentComplete $ItemPercent
             $ItemLabel = "$($Position)/$($Items.Count)"
             $NameField = "`"$($Item.name)`""
             $Outcome = "Failed"
@@ -341,7 +790,12 @@ Process {
                     # Every file is checked before anything starts, so a changed or missing file never runs.
                     $FilesValid = $true
                     $FirstFile = $null
-                    foreach ($File in @($Item.files)) {
+                    $ItemFiles = @($Item.files)
+                    Write-Progress -Activity "Cloud Imaging setup" -Status $ItemStatus -CurrentOperation "Checking $($ItemFiles.Count) $(if ($ItemFiles.Count -eq 1) { 'file' } else { 'files' })" -PercentComplete $ItemPercent
+                    if ($null -ne $Panel) {
+                        $Panel.Update($Position - 1, [CloudImagingSetup.ItemState]::Checking, "Checking files")
+                    }
+                    foreach ($File in $ItemFiles) {
                         $FullPath = Resolve-SystemPath -RelativePath $File.path
                         if ($null -eq $FullPath) {
                             $FilesValid = $false
@@ -370,8 +824,9 @@ Process {
 
                     if ($FilesValid) {
                         $Arguments = "$($Item.command.arguments)".Replace("{0}", "$($FirstFile)")
+                        $ShowRunning.Invoke(0)
                         $Stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-                        $ExitCode = [CloudImagingSetup.RestrictedLauncher]::Run("`"$($Executable)`" $($Arguments)", $WorkingDirectory, [int]$Item.timeoutSeconds)
+                        $ExitCode = [CloudImagingSetup.RestrictedLauncher]::Run("`"$($Executable)`" $($Arguments)", $WorkingDirectory, [int]$Item.timeoutSeconds, $ShowRunning)
                         $Stopwatch.Stop()
                         $Duration = "$($Stopwatch.Elapsed.TotalSeconds.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture)) s"
                         if ($ExitCode -eq -1) {
@@ -379,8 +834,7 @@ Process {
                             $Duration = "0.0 s"
                         }
                         elseif ($ExitCode -eq -2) {
-                            $Minutes = [int][Math]::Ceiling([int]$Item.timeoutSeconds / 60)
-                            $Detail = "Stopped after $($Minutes) $(if ($Minutes -eq 1) { 'minute' } else { 'minutes' })"
+                            $Detail = "Stopped after $($ItemLimitMinutes) $(if ($ItemLimitMinutes -eq 1) { 'minute' } else { 'minutes' })"
                         }
                         elseif (@($Item.successExitCodes) -contains $ExitCode) {
                             $Outcome = "Succeeded"
@@ -410,6 +864,16 @@ Process {
                 Detail = $Detail
             })
             Write-RunnerLog -Fields @($ItemLabel, $Item.kind, $NameField, $Outcome, $Detail, $Duration)
+
+            # A finished item keeps the time it took; why one failed is in the log.
+            if ($null -ne $Panel) {
+                if ($Outcome -eq "Succeeded") {
+                    $Panel.Update($Position - 1, [CloudImagingSetup.ItemState]::Succeeded, (Format-Elapsed -Seconds ([int][Math]::Floor($Stopwatch.Elapsed.TotalSeconds))))
+                }
+                else {
+                    $Panel.Update($Position - 1, [CloudImagingSetup.ItemState]::Failed, "Failed")
+                }
+            }
         }
         Write-Progress -Activity "Cloud Imaging setup" -Completed
         Write-RunnerLog -Fields @("End", $ProfileLabel, "$($SucceededCount) succeeded, $($FailedCount) failed")
@@ -424,6 +888,9 @@ Process {
 End {
     if (-not $CleanedUp) {
         Invoke-StagedCleanup
+    }
+    if ($null -ne $Panel) {
+        $Panel.Close()
     }
     exit 0
 }

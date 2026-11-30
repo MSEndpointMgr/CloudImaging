@@ -41,7 +41,7 @@ public sealed class BootImageSelfUpdateServiceTests
         var svc = new BootImageSelfUpdateService(gateway, new HttpClient(), NullLogger<BootImageSelfUpdateService>.Instance);
 
         (await svc.CheckAsync()).Status.Should().Be(BootImageUpdateStatus.NotUsbMedia);
-        (await svc.ApplyAsync(null)).Should().BeFalse("there is nothing to apply");
+        (await svc.ApplyAsync(null)).Should().Be(BootImageApplyResult.Kept, "there is nothing to apply");
     }
 
     [Fact]
@@ -56,7 +56,7 @@ public sealed class BootImageSelfUpdateServiceTests
             var phases = new List<BootImageUpdatePhase>();
 
             (await svc.CheckAsync()).Should().Be(new BootImageUpdateCheck(BootImageUpdateStatus.UpdateAvailable, "2026.10.2"));
-            (await svc.ApplyAsync(p => phases.Add(p.Phase))).Should().BeTrue();
+            (await svc.ApplyAsync(p => phases.Add(p.Phase))).Should().Be(BootImageApplyResult.Applied);
 
             (await File.ReadAllBytesAsync(Path.Combine(drive, "sources", "boot.wim"))).Should().Equal(payload);
             File.Exists(Path.Combine(drive, "sources", "boot.wim.download")).Should().BeFalse();
@@ -80,7 +80,7 @@ public sealed class BootImageSelfUpdateServiceTests
             var svc = ServiceOffering(drive, "2026.10.2", new string('0', 64), NewImage);
 
             await svc.CheckAsync();
-            (await svc.ApplyAsync(null)).Should().BeFalse();
+            (await svc.ApplyAsync(null)).Should().Be(BootImageApplyResult.Kept);
 
             (await File.ReadAllBytesAsync(Path.Combine(drive, "sources", "boot.wim"))).Should().Equal(CurrentImage);
             File.Exists(Path.Combine(drive, "sources", "boot.wim.download")).Should().BeFalse("a rejected download must not fill the media");
@@ -92,6 +92,127 @@ public sealed class BootImageSelfUpdateServiceTests
         }
     }
 
+    [Fact]
+    public async Task Apply_DownloadsToCache_ThenCopiesOverBootWim_AndClearsTheCache()
+    {
+        var drive = MediaWithManifest("2026.10.1", out var manifestPath);
+        var cache = Directory.CreateTempSubdirectory("ci-selfupdate-cache-").FullName;
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(drive, "sources", "boot.wim"), CurrentImage);
+            var svc = ServiceOffering(drive, "2026.10.2", Sha(NewImage), NewImage, cache);
+            var stagedOnCache = new List<bool>();
+
+            await svc.CheckAsync();
+            (await svc.ApplyAsync(p =>
+            {
+                if (p.Phase == BootImageUpdatePhase.Verifying)
+                {
+                    stagedOnCache.Add(File.Exists(Staged(cache)) && !File.Exists(Path.Combine(drive, "sources", "boot.wim.download")));
+                }
+            })).Should().Be(BootImageApplyResult.Applied);
+
+            stagedOnCache.Should().NotBeEmpty().And.OnlyContain(onCache => onCache, "BOOT has no room for a second boot image");
+            (await File.ReadAllBytesAsync(Path.Combine(drive, "sources", "boot.wim"))).Should().Equal(NewImage);
+            File.Exists(Staged(cache)).Should().BeFalse("the download is cleared once the media holds it");
+            File.Exists(Path.Combine(drive, "sources", "boot.wim.new")).Should().BeFalse();
+            System.Text.Json.JsonSerializer.Deserialize<UsbPreparationManifest>(await File.ReadAllTextAsync(manifestPath))!.BootImageVersion.Should().Be("2026.10.2");
+        }
+        finally
+        {
+            Directory.Delete(drive, recursive: true);
+            Directory.Delete(cache, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(6, BootImageApplyResult.Applied)]
+    [InlineData(5, BootImageApplyResult.Kept)]
+    public async Task Apply_RemovesTheCurrentImageFirst_OnlyWhenThatMakesRoom(long freeAboveMargin, BootImageApplyResult expected)
+    {
+        // BOOT reports too little room for the 8-byte image next to the 2-byte one; 6 more bytes fit once it is gone, 5 do not.
+        var drive = MediaWithManifest("2026.10.1", out _);
+        var cache = Directory.CreateTempSubdirectory("ci-selfupdate-cache-").FullName;
+        try
+        {
+            var bootWim = Path.Combine(drive, "sources", "boot.wim");
+            await File.WriteAllBytesAsync(bootWim, CurrentImage);
+            var svc = ServiceOffering(drive, "2026.10.2", Sha(NewImage), NewImage, cache,
+                freeSpace: path => IsUnder(path, drive) ? BootImageSelfUpdateService.BootVolumeMargin + freeAboveMargin : long.MaxValue);
+
+            await svc.CheckAsync();
+            (await svc.ApplyAsync(null)).Should().Be(expected);
+
+            (await File.ReadAllBytesAsync(bootWim)).Should().Equal(expected == BootImageApplyResult.Applied ? NewImage : CurrentImage);
+            File.Exists(Staged(cache)).Should().BeFalse();
+        }
+        finally
+        {
+            Directory.Delete(drive, recursive: true);
+            Directory.Delete(cache, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Apply_KeepsTheVerifiedImageOnCache_WhenItCannotBeWrittenAfterTheOldOneWasRemoved()
+    {
+        var drive = MediaWithManifest("2026.10.1", out var manifestPath);
+        var cache = Directory.CreateTempSubdirectory("ci-selfupdate-cache-").FullName;
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(drive, "sources", "boot.wim"), CurrentImage);
+
+            // A folder where the copy goes makes the write fail; BOOT only has room once the old image is gone.
+            Directory.CreateDirectory(Path.Combine(drive, "sources", "boot.wim.new"));
+            var svc = ServiceOffering(drive, "2026.10.2", Sha(NewImage), NewImage, cache,
+                freeSpace: path => IsUnder(path, drive) ? BootImageSelfUpdateService.BootVolumeMargin + 6 : long.MaxValue);
+
+            await svc.CheckAsync();
+            (await svc.ApplyAsync(null)).Should().Be(BootImageApplyResult.MediaWithoutBootImage);
+
+            File.Exists(Path.Combine(drive, "sources", "boot.wim")).Should().BeFalse();
+            (await File.ReadAllBytesAsync(Staged(cache))).Should().Equal(NewImage, "the verified image can still be copied into place by hand");
+            System.Text.Json.JsonSerializer.Deserialize<UsbPreparationManifest>(await File.ReadAllTextAsync(manifestPath))!.BootImageVersion.Should().Be("2026.10.1");
+        }
+        finally
+        {
+            Directory.Delete(drive, recursive: true);
+            Directory.Delete(cache, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Apply_StopsBeforeDownloading_WhenCacheHasNoRoom()
+    {
+        var drive = MediaWithManifest("2026.10.1", out _);
+        var cache = Directory.CreateTempSubdirectory("ci-selfupdate-cache-").FullName;
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(drive, "sources", "boot.wim"), CurrentImage);
+            var svc = ServiceOffering(drive, "2026.10.2", Sha(NewImage), NewImage, cache,
+                freeSpace: path => IsUnder(path, cache) ? NewImage.Length - 1 : long.MaxValue);
+            var downloading = false;
+
+            await svc.CheckAsync();
+            (await svc.ApplyAsync(p => downloading |= p.Phase == BootImageUpdatePhase.Downloading)).Should().Be(BootImageApplyResult.Kept);
+
+            downloading.Should().BeFalse();
+            File.Exists(Staged(cache)).Should().BeFalse();
+            (await File.ReadAllBytesAsync(Path.Combine(drive, "sources", "boot.wim"))).Should().Equal(CurrentImage);
+        }
+        finally
+        {
+            Directory.Delete(drive, recursive: true);
+            Directory.Delete(cache, recursive: true);
+        }
+    }
+
+    private static string Sha(byte[] payload) => Convert.ToHexString(SHA256.HashData(payload));
+
+    private static bool IsUnder(string path, string folder) => path.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+    private static string Staged(string cache) => Path.Combine(cache, "CloudImagingCache", "boot-image", "boot.wim.download");
+
     private static string MediaWithManifest(string version, out string manifestPath)
     {
         var drive = Directory.CreateTempSubdirectory("ci-selfupdate-").FullName;
@@ -102,14 +223,15 @@ public sealed class BootImageSelfUpdateServiceTests
         return drive;
     }
 
-    private static BootImageSelfUpdateService ServiceOffering(string drive, string version, string sha256, byte[] payload)
+    private static BootImageSelfUpdateService ServiceOffering(string drive, string version, string sha256, byte[] payload, string? cacheDrive = null, Func<string, long>? freeSpace = null)
     {
         var gateway = Gateway(new FakeHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent($$"""{"version":"{{version}}","sha256Hash":"{{sha256}}","sasTokenUrl":"https://sas.example.com/x"}""", System.Text.Encoding.UTF8, "application/json"),
         }));
         var download = new HttpClient(new FakeHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) }));
-        return new BootImageSelfUpdateService(gateway, download, NullLogger<BootImageSelfUpdateService>.Instance, findBootDrive: () => drive, readSerialNumber: () => "SN-1");
+        return new BootImageSelfUpdateService(gateway, download, NullLogger<BootImageSelfUpdateService>.Instance, findBootDrive: () => drive, readSerialNumber: () => "SN-1",
+            findCacheDrive: () => cacheDrive, freeSpace: freeSpace ?? (_ => long.MaxValue));
     }
 
     [Theory]

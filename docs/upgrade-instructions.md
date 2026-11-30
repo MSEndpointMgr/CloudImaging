@@ -379,7 +379,7 @@ Autopatch.
    so the grant takes effect.
 
 Without the grant, the portal offers the releases Cloud Imaging ships with, Windows 10,
-version 22H2 and Windows 11, versions 23H2 to 25H2, and the Windows release field says why newer
+version 22H2 and Windows 11, versions 23H2 to 25H2, and the OS Images page warns why newer
 ones are missing.
 
 **Rollback**: an earlier backend has no driver management and ignores the grant, which can stay in

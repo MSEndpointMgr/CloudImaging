@@ -23,8 +23,8 @@ public static class UnattendComposer
     /// <summary>File name the runner command starts; the post-condition looks for it.</summary>
     public const string RunnerScriptName = "Invoke-CloudImagingSetup.ps1";
 
-    /// <summary>The command that starts the setup runner.</summary>
-    public const string RunnerCommand = "%WINDIR%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%WINDIR%\\Setup\\CloudImaging\\" + RunnerScriptName + "\"";
+    /// <summary>The command that starts the setup runner: console hidden, progress panel shown instead.</summary>
+    public const string RunnerCommand = "%WINDIR%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%WINDIR%\\Setup\\CloudImaging\\" + RunnerScriptName + "\" -ShowProgress";
 
     private const string EmptyAnswerFile = "<?xml version=\"1.0\" encoding=\"utf-8\"?><unattend xmlns=\"urn:schemas-microsoft-com:unattend\"/>";
 
@@ -50,7 +50,7 @@ public static class UnattendComposer
     /// <summary>Number of runner commands in the document, wherever they are.</summary>
     public static int CountRunnerCommands(XDocument document) =>
         document.Descendants(Unattend + "RunSynchronousCommand")
-            .Count(c => ((string?)c.Element(Unattend + "Path"))?.TrimEnd().EndsWith(RunnerScriptName + "\"", StringComparison.OrdinalIgnoreCase) == true);
+            .Count(c => ((string?)c.Element(Unattend + "Path"))?.Contains(RunnerScriptName + "\"", StringComparison.OrdinalIgnoreCase) == true);
 
     private static void AddRunner(XDocument document, MachineArchitecture architecture)
     {

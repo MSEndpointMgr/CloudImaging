@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Windows;
 using System.Windows.Input;
 using CloudImaging.MediaBuilder.Services;
 using CloudImaging.MediaBuilder.Views;
@@ -12,9 +13,9 @@ namespace CloudImaging.MediaBuilder.ViewModels;
 /// content (Home / Generate Boot Image / Prepare USB Device) without leaving the shell,
 /// so the left navigation pane stays visible across every section.
 ///
-/// Generate Boot Image is disabled up front (nav item + Home tile) rather than only warned
-/// about after selection, when the Windows ADK is not installed (FR-050a) or the signed-in
-/// user lacks the Operator or Administrator role (FR-050b).
+/// The nav pane only lists what the signed-in role can use (FR-050b). Generate Boot Image is
+/// dimmed up front, rather than only warned about after selection, when the Windows ADK or the
+/// boot media certificate is missing (FR-050a).
 /// </summary>
 public sealed class ShellViewModel : INotifyPropertyChanged, IOperationHost
 {
@@ -30,6 +31,9 @@ public sealed class ShellViewModel : INotifyPropertyChanged, IOperationHost
     private readonly UsbDeviceChangeWatcher? _deviceWatcher;
     private readonly BootMediaCertificateCheckService? _certCheckService;
 
+    // USB devices prepared since sign-in, by hardware ID, so Home and Prepare USB Device move on to the next one.
+    private readonly HashSet<string> _preparedUsbDevices = new(StringComparer.OrdinalIgnoreCase);
+
     private object? _currentContent;
     private ShellSection _currentSection;
     private bool _canNavigate = true;
@@ -43,6 +47,10 @@ public sealed class ShellViewModel : INotifyPropertyChanged, IOperationHost
     /// completes; refined to the real value shortly after construction.
     /// </summary>
     private BootMediaCertificateStatus _certificateStatus = BootMediaCertificateStatus.Configured;
+    private DateTimeOffset? _certificateExpiresAt;
+
+    // False while the certificate check runs, so Home says "Checking" instead of the optimistic status.
+    private bool _isCertificateChecked;
 
     /// <summary>Builds the shell view model over the services needed by each hosted section.</summary>
     public ShellViewModel(
@@ -74,19 +82,21 @@ public sealed class ShellViewModel : INotifyPropertyChanged, IOperationHost
         AdkAvailable = (isAdkInstalled ?? BootImageGenerationService.IsAdkInstalled)();
         CanGenerateBootImage = _authService.CanGenerateBootImage;
         HasMediaBuilderRole = _authService.HasMediaBuilderRole;
+        var checksCertificate = CanGenerateBootImage && _certCheckService is not null;
+        _isCertificateChecked = !checksCertificate;
 
         GoHomeCommand = new RelayCommand(_ => GoHome(), _ => CanNavigate);
         GoGenerateCommand = new RelayCommand(_ => GoGenerate(), _ => IsGenerateBootImageAvailable && CanNavigate);
-        GoPrepareUsbCommand = new RelayCommand(_ => GoPrepareUsb(), _ => IsPrepareUsbAvailable && CanNavigate);
+        GoPrepareUsbCommand = new RelayCommand(_ => GoPrepareUsb(), _ => HasMediaBuilderRole && CanNavigate);
 
         GoHome();
 
         // FR-050a: only Operator and Administrator users can ever reach Generate Boot Image,
         // so the check is skipped for other roles. It must run for every user the role gate opens
         // to, since the status starts optimistic. Runs after GoHome() so navigation is never
-        // blocked waiting on a network round-trip; the Home tile/nav item simply refreshes
-        // live (fail-closed until confirmed) once the check resolves.
-        if (CanGenerateBootImage && _certCheckService is not null)
+        // blocked waiting on a network round-trip; Home and the nav item simply refresh
+        // live once the check resolves.
+        if (checksCertificate)
         {
             _ = RefreshCertificateStatusAsync();
         }
@@ -100,9 +110,8 @@ public sealed class ShellViewModel : INotifyPropertyChanged, IOperationHost
     public bool AdkAvailable { get; }
 
     /// <summary>
-    /// True when the signed-in user holds the Operator or Administrator app role. Gates the
-    /// "Generate Boot Image" nav item (FR-050b) the same way <see cref="AdkAvailable"/> does for
-    /// the ADK prerequisite (FR-050a); Technician (or no-role) users only get Prepare USB Device.
+    /// True when the signed-in user holds the Operator or Administrator app role. Shows the
+    /// "Generate Boot Image" nav item at all (FR-050b); Technician users only get Prepare USB Device.
     /// Computed once at shell construction time, which always happens after sign-in completes.
     /// </summary>
     public bool CanGenerateBootImage { get; }
@@ -110,33 +119,17 @@ public sealed class ShellViewModel : INotifyPropertyChanged, IOperationHost
     /// <summary>
     /// True when the signed-in user holds any Media Builder app role. A user with no role at
     /// all can sign in but reaches no workflow, since every one of them calls the Operator API
-    /// and would fail with 403.
+    /// and would fail with 403; Home then explains how to get a role.
     /// </summary>
     public bool HasMediaBuilderRole { get; }
 
-    /// <summary>True when the "Generate Boot Image" nav item should be reachable at all. Requires the ADK, the Operator or Administrator role, AND a configured boot media certificate.</summary>
+    /// <summary>True when the "Generate Boot Image" nav item can be opened. Requires the ADK, the Operator or Administrator role, AND a configured boot media certificate.</summary>
     public bool IsGenerateBootImageAvailable =>
         AdkAvailable && CanGenerateBootImage && _certificateStatus == BootMediaCertificateStatus.Configured;
 
-    /// <summary>True when the "Prepare USB Device" nav item should be reachable. Open to every Media Builder role, closed to a no-role user.</summary>
-    public bool IsPrepareUsbAvailable => HasMediaBuilderRole;
-
-    /// <summary>Tooltip/reason shown when the Generate Boot Image nav item is disabled; role restriction takes precedence.</summary>
+    /// <summary>Tooltip on the dimmed Generate Boot Image nav item, worded as on Home; null when it can be opened.</summary>
     public string? GenerateBootImageUnavailableReason =>
-        !HasMediaBuilderRole ? "Generate Boot Image requires the Technician, Operator or Administrator role."
-        : !CanGenerateBootImage ? "Generate Boot Image requires the Operator or Administrator role."
-        : !AdkAvailable ? "Install the Windows ADK to unlock this section."
-        : _certificateStatus switch
-        {
-            BootMediaCertificateStatus.AccessDenied => OperatorApiErrorDescription.AccessDenied,
-            BootMediaCertificateStatus.CheckFailed => "The boot media certificate could not be verified. Check your connection to the Cloud Imaging Operator API and relaunch.",
-            BootMediaCertificateStatus.NotConfigured => "Generate a boot media certificate in Portal Configuration before generating boot images.",
-            _ => null,
-        };
-
-    /// <summary>Tooltip/reason shown when the Prepare USB Device nav item is disabled.</summary>
-    public string? PrepareUsbUnavailableReason =>
-        !HasMediaBuilderRole ? "Prepare USB Device requires the Technician, Operator or Administrator role." : null;
+        OperationSelectionViewModel.GenerateBlockedReasonFor(CanGenerateBootImage, AdkAvailable, _certificateStatus);
 
     /// <summary>The view currently hosted in the shell's content area.</summary>
     public object? CurrentContent
@@ -156,7 +149,6 @@ public sealed class ShellViewModel : INotifyPropertyChanged, IOperationHost
             OnPropertyChanged(nameof(IsHomeActive));
             OnPropertyChanged(nameof(IsGenerateActive));
             OnPropertyChanged(nameof(IsPrepareUsbActive));
-            OnPropertyChanged(nameof(SectionLabel));
         }
     }
 
@@ -203,16 +195,18 @@ public sealed class ShellViewModel : INotifyPropertyChanged, IOperationHost
     /// <summary>Requests cancellation of the running operation; its own cleanup runs before it stops.</summary>
     public void CancelRunningOperation() => _cancelTrackedContent?.Invoke();
 
-    /// <summary>Current section's display name, used as the bold trailing crumb in the shell's breadcrumb bar.</summary>
-    public string SectionLabel => CurrentSection switch
-    {
-        ShellSection.Generate => "Generate Boot Image",
-        ShellSection.PrepareUsb => "Prepare USB Device",
-        _ => "Home",
-    };
-
     /// <summary>Signed-in user's display name, shown in the shell's footer. Falls back to the UPN, then a generic label.</summary>
     public string SignedInUserDisplay => _authService.SignedInDisplayName ?? "Signed in";
+
+    /// <summary>The signed-in user's highest Media Builder role, shown under the name in the footer; null without one.</summary>
+    public string? SignedInRole =>
+        _authService.IsAdministrator ? "Administrator"
+        : CanGenerateBootImage ? "Operator"
+        : HasMediaBuilderRole ? "Technician"
+        : null;
+
+    /// <summary>True when <see cref="SignedInRole"/> has a value.</summary>
+    public bool HasSignedInRole => SignedInRole is not null;
 
     /// <summary>Up to two initials derived from the display name (or UPN's local part as a fallback), for the footer avatar badge.</summary>
     public string SignedInInitials
@@ -245,24 +239,21 @@ public sealed class ShellViewModel : INotifyPropertyChanged, IOperationHost
     /// <summary>Navigates to Home. Public (not just via the command) so dev-mode tooling can jump here directly.</summary>
     public void GoHome()
     {
-        var operationSelectionViewModel = new OperationSelectionViewModel(
-            op =>
-            {
-                if (op == "GenerateBootImage")
-                {
-                    GoGenerate();
-                }
-                else if (op == "PrepareUSB")
-                {
-                    GoPrepareUsb();
-                }
-            },
-            isAdkInstalled: () => AdkAvailable,
+        var viewModel = new OperationSelectionViewModel(
+            openGenerate: GoGenerate,
+            openPrepareUsb: GoPrepareUsb,
             canGenerateBootImage: CanGenerateBootImage,
+            hasMediaBuilderRole: HasMediaBuilderRole,
+            isAdministrator: _authService.IsAdministrator,
+            isAdkInstalled: () => AdkAvailable,
             certificateStatus: _certificateStatus,
-            hasMediaBuilderRole: HasMediaBuilderRole);
-        var view = new OperationSelectionView { DataContext = operationSelectionViewModel };
-        CurrentContent = view;
+            certificateExpiresAt: _certificateExpiresAt,
+            isCertificateChecked: _isCertificateChecked,
+            scanUsbDevices: () => PrepareStorageDeviceViewModel.ScanDisks(_usbValidator),
+            deviceWatcher: _deviceWatcher,
+            preparedUsbDevices: _preparedUsbDevices,
+            cachedBootImage: _cache.ReadCached());
+        SetContent(new OperationSelectionView { DataContext = viewModel });
         CurrentSection = ShellSection.Home;
         StopTrackingBusyState();
     }
@@ -275,19 +266,20 @@ public sealed class ShellViewModel : INotifyPropertyChanged, IOperationHost
     public void GoGenerate()
     {
         var viewModel = new GenerateBootImageViewModel(_genService, _authService, _gitHubReleasesClient, GoHome);
-        CurrentContent = new GenerateBootImageView { DataContext = viewModel };
+        SetContent(new GenerateBootImageView { DataContext = viewModel });
         CurrentSection = ShellSection.Generate;
         TrackBusyState(viewModel, () => viewModel.IsGenerating, () => Execute(viewModel.CancelCommand),
             () => ("Boot image generation", "Closing cancels it. The mounted image and temporary files are cleaned up first."));
     }
 
     /// <summary>Navigates to Prepare USB Device. Public so dev-mode tooling can jump here directly.</summary>
-    public void GoPrepareUsb()
+    /// <param name="preferredDisk">The USB device Home offered, selected when it is still connected; null leaves the choice to the page.</param>
+    public void GoPrepareUsb(UsbSafetyValidationService.DiskInfo? preferredDisk = null)
     {
         var viewModel = new PrepareStorageDeviceViewModel(
             _operatorApiClient, _authService, _usbValidator, _downloader, _usbPreparation, _cache, GoHome, _deviceWatcher,
-            _isoGeneration, isAdkInstalled: () => AdkAvailable);
-        CurrentContent = new PrepareStorageDeviceView { DataContext = viewModel };
+            _isoGeneration, isAdkInstalled: () => AdkAvailable, preparedUsbDevices: _preparedUsbDevices, preferredDisk: preferredDisk);
+        SetContent(new PrepareStorageDeviceView { DataContext = viewModel });
         CurrentSection = ShellSection.PrepareUsb;
         TrackBusyState(viewModel, () => viewModel.IsBusy, () => Execute(viewModel.CancelCommand),
             () => viewModel.PrepareAsIso
@@ -295,42 +287,49 @@ public sealed class ShellViewModel : INotifyPropertyChanged, IOperationHost
                 : ("USB preparation", "Closing cancels it. The USB device may be left partly written and need preparing again."));
     }
 
+    // Each visit builds a fresh view model, so the one it replaces must stop listening to the shared
+    // services and the USB watcher, or it keeps rescanning devices for a page nobody sees.
+    private void SetContent(FrameworkElement view)
+    {
+        var previous = (CurrentContent as FrameworkElement)?.DataContext as IDisposable;
+        CurrentContent = view;
+        previous?.Dispose();
+    }
+
     /// <summary>
     /// Checks whether an active boot media certificate is configured (T151, FR-050a) and
     /// refreshes both the shell-level nav-item gate and, if Home is still the currently
-    /// displayed section, the live <see cref="OperationSelectionViewModel"/> so the tile
+    /// displayed section, the live <see cref="OperationSelectionViewModel"/> so its status
     /// updates without requiring a re-navigation.
     /// </summary>
     private async Task RefreshCertificateStatusAsync()
     {
-        var status = BootMediaCertificateStatus.CheckFailed;
+        var result = new BootMediaCertificateCheckResult(BootMediaCertificateStatus.CheckFailed);
         try
         {
             var token = await _authService.GetAccessTokenAsync();
             if (token is not null)
             {
                 _operatorApiClient.SetAccessToken(token);
-                status = await _certCheckService!.CheckAsync();
+                result = await _certCheckService!.CheckAsync();
             }
         }
         catch
         {
-            status = BootMediaCertificateStatus.CheckFailed;
+            result = new BootMediaCertificateCheckResult(BootMediaCertificateStatus.CheckFailed);
         }
 
-        if (_certificateStatus == status)
-        {
-            return;
-        }
-
-        _certificateStatus = status;
+        // Applied even when the status is unchanged: Home also shows the expiry date and stops saying "Checking".
+        _certificateStatus = result.Status;
+        _certificateExpiresAt = result.ExpiresAt;
+        _isCertificateChecked = true;
         OnPropertyChanged(nameof(IsGenerateBootImageAvailable));
         OnPropertyChanged(nameof(GenerateBootImageUnavailableReason));
         CommandManager.InvalidateRequerySuggested();
 
         if (CurrentContent is OperationSelectionView { DataContext: OperationSelectionViewModel vm })
         {
-            vm.SetCertificateStatus(status);
+            vm.SetCertificate(result.Status, result.ExpiresAt);
         }
     }
 
@@ -386,7 +385,7 @@ public sealed class ShellViewModel : INotifyPropertyChanged, IOperationHost
 /// <summary>The section currently hosted in the shell's content area.</summary>
 public enum ShellSection
 {
-    /// <summary>The landing tile selection screen.</summary>
+    /// <summary>Home: the next step for the USB device, the tasks the role can use and their checks.</summary>
     Home,
 
     /// <summary>The Generate Boot Image workflow.</summary>

@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Input;
 using CloudImaging.Contracts.Models;
+using CloudImaging.Contracts.Models.Drivers;
 using CloudImaging.MediaBuilder.Services;
 
 namespace CloudImaging.MediaBuilder.ViewModels;
@@ -21,7 +22,8 @@ namespace CloudImaging.MediaBuilder.ViewModels;
 ///      partitions (FR-055, DESTRUCTIVE), then deploy the boot image and configure
 ///      WinPE auto-start (FR-057).
 ///
-/// The destructive step requires an explicit confirmation gate (<see cref="ConfirmErase"/>).
+/// The destructive step asks first, in a confirmation that names the USB device
+/// (<see cref="IsConfirmingErase"/>).
 /// </summary>
 public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDisposable
 {
@@ -38,7 +40,12 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
     private BootImageChoice? _selectedBootImage;
     private DiskChoice? _selectedDisk;
     private LocationChoice? _selectedLocation;
-    private bool _confirmErase;
+    private bool _isConfirmingErase;
+    // Hardware IDs of USB devices prepared this session, shared with Home, so a prepared device is not selected for you again.
+    private readonly ISet<string> _preparedUsbDevices;
+    private UsbSafetyValidationService.DiskInfo? _preferredDisk;
+    private bool _diskPickedByUser;
+    private bool _choosingDisk;
     private bool _prepareAsIso;
     private string? _isoOutputPath = Path.Combine(GetDefaultIsoOutputFolder(), "cloud-imaging-boot.iso");
     // True once the technician has explicitly chosen an ISO path via BrowseIsoOutputCommand;
@@ -49,9 +56,15 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
     private bool _isoOutputPathCustomized;
     private bool _isBusy;
     private bool _isRefreshingBootImages;
+    private bool _bootImagesLoaded;
     private bool _isComplete;
     private int _progressPercent;
     private string _progressMessage = string.Empty;
+    private string? _progressDetail;
+    private string? _progressAmount;
+    private IReadOnlyList<DriverSetProgressRow> _driverSetRows = [];
+    private DriverSetProgress? _driverProgress;
+    private (int Start, int End) _bootImageBand;
     private string _statusMessage = "Select a boot image and a USB device to begin.";
     private string? _resultFilePath;
     private string? _errorMessage;
@@ -76,6 +89,12 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
     // BOOT takes the first 2 GB; the rest of the drive is the CACHE partition.
     private const long BootPartitionBytes = 2048L * 1024 * 1024;
 
+    // Where the bar starts the downloads, and where the elevated part (partitioning and writing to
+    // the drive) or the ISO packaging takes over.
+    private const int DownloadsStart = 2;
+    private const int WorkerStart = 58;
+    private const int IsoStart = 30;
+
     /// <summary>Builds the view model over the Operator API, Entra auth, USB validation/preparation, and boot image download/cache services.</summary>
     public PrepareStorageDeviceViewModel(
         OperatorApiClient operatorApi,
@@ -88,9 +107,13 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
         UsbDeviceChangeWatcher? deviceWatcher = null,
         IsoGenerationService? isoGeneration = null,
         Func<bool>? isAdkInstalled = null,
-        DriverSetDownloadService? driverDownloads = null)
+        DriverSetDownloadService? driverDownloads = null,
+        ISet<string>? preparedUsbDevices = null,
+        UsbSafetyValidationService.DiskInfo? preferredDisk = null)
     {
         _operatorApi = operatorApi;
+        _preparedUsbDevices = preparedUsbDevices ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        _preferredDisk = preferredDisk;
         _driverDownloads = driverDownloads ?? new DriverSetDownloadService(new System.Net.Http.HttpClient(), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
         DriverSets.PropertyChanged += (_, e) =>
         {
@@ -128,7 +151,9 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
         }
 
         RefreshCommand = new RelayCommand(async _ => await RefreshBootImagesAsync(), _ => !IsBusy && !IsRefreshingBootImages);
-        PrepareCommand = new RelayCommand(async _ => await PrepareAsync(), _ => CanPrepare);
+        PrepareCommand = new RelayCommand(async _ => await StartAsync(), _ => CanPrepare);
+        EraseAndPrepareCommand = new RelayCommand(async _ => await EraseAndPrepareAsync(), _ => IsConfirmingErase && CanPrepare);
+        CancelEraseCommand = new RelayCommand(_ => IsConfirmingErase = false);
         CancelCommand = new RelayCommand(_ => Cancel(), _ => IsBusy);
         BackCommand = new RelayCommand(_ => _navigateBack());
         DismissResultCommand = new RelayCommand(_ => CloseResultDialog());
@@ -169,6 +194,7 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
             _selectedBootImage = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(CanPrepare));
+            RaiseFooterChanged();
             _ = RefreshWifiNetworksAsync();
             _ = RefreshDriverSetsAsync();
 
@@ -197,7 +223,19 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
         get => _selectedDisk;
         set
         {
+            var previous = _selectedDisk;
             _selectedDisk = value;
+            if (!_choosingDisk)
+            {
+                _diskPickedByUser = value is not null;
+            }
+
+            // The confirmation names the device it erases, so another device has to be confirmed afresh.
+            if (!SameDisk(previous?.Info, value?.Info))
+            {
+                IsConfirmingErase = false;
+            }
+
             DriverSets.CacheBytes = value is null ? null : Math.Max(0, value.Info.SizeBytes - BootPartitionBytes);
             OnPropertyChanged();
             OnPropertyChanged(nameof(ValidationMessage));
@@ -205,6 +243,7 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
             OnPropertyChanged(nameof(DiskWarning));
             OnPropertyChanged(nameof(HasDiskWarning));
             OnPropertyChanged(nameof(CanPrepare));
+            RaiseFooterChanged();
         }
     }
 
@@ -288,12 +327,48 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
     /// <summary>Whether a location is currently selected, so the Clear button next to the picker can be disabled when there is nothing to clear.</summary>
     public bool HasSelectedLocation => SelectedLocation is not null;
 
-    /// <summary>Technician's explicit acknowledgement that preparing the selected disk will erase it. Required before <see cref="CanPrepare"/> is true for the USB target.</summary>
-    public bool ConfirmErase
+    /// <summary>True while the confirmation that names the USB device is open; Erase and prepare starts the run.</summary>
+    public bool IsConfirmingErase
     {
-        get => _confirmErase;
-        set { _confirmErase = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanPrepare)); }
+        get => _isConfirmingErase;
+        private set
+        {
+            if (_isConfirmingErase == value)
+            {
+                return;
+            }
+
+            _isConfirmingErase = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(EraseTitle));
+            OnPropertyChanged(nameof(EraseMessage));
+            OnPropertyChanged(nameof(EraseBootImage));
+            OnPropertyChanged(nameof(EraseDriverSets));
+            OnPropertyChanged(nameof(EraseLocation));
+            CommandManager.InvalidateRequerySuggested();
+        }
     }
+
+    /// <summary>Title of the erase confirmation, naming the USB device.</summary>
+    public string EraseTitle => $"Erase {SelectedDisk?.Info.Caption}?";
+
+    /// <summary>What Erase and prepare costs.</summary>
+    public string EraseMessage => SelectedDisk is { } disk
+        ? $"All data on this {FormatBytes(disk.Info.SizeBytes)} USB device is permanently erased."
+        : string.Empty;
+
+    /// <summary>The boot image written to the USB device after the erase.</summary>
+    public string EraseBootImage => SelectedBootImage is { } image
+        ? $"v{image.Dto.Version}, {DisplayArchitecture(image.Dto.Architecture)}, {DisplaySource(image.Dto.Base)}"
+        : string.Empty;
+
+    /// <summary>The driver sets written to the USB device after the erase.</summary>
+    public string EraseDriverSets => DriverSets.Selected.Count is var count and > 0
+        ? $"{count} ({DriverSetSelection.FormatSize(DriverSets.SelectedBytes)})"
+        : "None";
+
+    /// <summary>The location written to the USB device after the erase.</summary>
+    public string EraseLocation => SelectedLocation?.Name ?? "None";
 
     /// <summary>
     /// True when the Windows ADK (WinPE add-on) needed to package an ISO is installed AND an
@@ -321,7 +396,7 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
             OnPropertyChanged(nameof(ShowDriverSetsCard));
             OnPropertyChanged(nameof(CanPrepare));
             OnPropertyChanged(nameof(PrepareButtonLabel));
-            OnPropertyChanged(nameof(PrepareDescription));
+            RaiseFooterChanged();
             OnPropertyChanged(nameof(SuccessTitle));
             OnPropertyChanged(nameof(CancelledTitle));
             OnPropertyChanged(nameof(CancelledMessage));
@@ -346,7 +421,7 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
             OnPropertyChanged(nameof(ShowDriverSetsCard));
             OnPropertyChanged(nameof(CanPrepare));
             OnPropertyChanged(nameof(PrepareButtonLabel));
-            OnPropertyChanged(nameof(PrepareDescription));
+            RaiseFooterChanged();
             OnPropertyChanged(nameof(SuccessTitle));
             OnPropertyChanged(nameof(CancelledTitle));
             OnPropertyChanged(nameof(CancelledMessage));
@@ -357,16 +432,58 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
     public string? IsoOutputPath
     {
         get => _isoOutputPath;
-        set { _isoOutputPath = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanPrepare)); }
+        set { _isoOutputPath = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanPrepare)); RaiseFooterChanged(); }
     }
 
     /// <summary>Footer action button label; changes with the selected target.</summary>
     public string PrepareButtonLabel => PrepareAsIso ? "Generate ISO File" : "Prepare USB Device";
 
-    /// <summary>Footer caption explaining what the action button does; changes with the selected target.</summary>
-    public string PrepareDescription => PrepareAsIso
-        ? "Downloads (or reuses a cached copy of) the selected boot image and packages it into a bootable ISO file you can attach to a virtual machine's DVD drive or burn to physical media."
-        : "Downloads (or reuses a cached copy of) the selected boot image, partitions the USB device, and deploys WinPE with auto-start onto it.";
+    /// <summary>Footer caption up to the target's name.</summary>
+    public string FooterLead => FooterText().Lead;
+
+    /// <summary>The target's name in the footer caption, shown in bold; empty when the caption names none.</summary>
+    public string FooterTarget => FooterText().Target;
+
+    /// <summary>Footer caption after the target's name.</summary>
+    public string FooterTail => FooterText().Tail;
+
+    /// <summary>
+    /// What Prepare does and to which target, or why it can't run yet. Split around the target's name so the
+    /// footer can show it in bold, and the selected USB device never has to be checked further up the page.
+    /// </summary>
+    internal (string Lead, string Target, string Tail) FooterText()
+    {
+        if (_bootImagesLoaded && !HasBootImages)
+        {
+            return (BootImageListStatus(0), string.Empty, string.Empty);
+        }
+
+        if (PrepareAsIso)
+        {
+            return string.IsNullOrWhiteSpace(IsoOutputPath)
+                ? ("Choose where to save the ISO file.", string.Empty, string.Empty)
+                : ("Saves ", Path.GetFileName(IsoOutputPath), $" in {Path.GetDirectoryName(IsoOutputPath)}.");
+        }
+
+        if (SelectedDisk is { } disk)
+        {
+            var bootImage = SelectedBootImage is { } image ? $" and writes boot image v{image.Dto.Version} to it" : string.Empty;
+            return disk.IsValid
+                ? ("Erases ", disk.Info.Caption, $" ({FormatBytes(disk.Info.SizeBytes)}){bootImage}.")
+                : (string.Empty, disk.Info.Caption, " can't be prepared.");
+        }
+
+        return Disks.FirstOrDefault(d => IsPrepared(d.Info, _preparedUsbDevices)) is { } prepared
+            ? (string.Empty, prepared.Info.Caption, " is prepared. Insert the next USB device.")
+            : ("Insert a USB device to prepare it.", string.Empty, string.Empty);
+    }
+
+    private void RaiseFooterChanged()
+    {
+        OnPropertyChanged(nameof(FooterLead));
+        OnPropertyChanged(nameof(FooterTarget));
+        OnPropertyChanged(nameof(FooterTail));
+    }
 
     /// <summary>Success modal title; changes with the selected target.</summary>
     public string SuccessTitle => PrepareAsIso ? "ISO file generated" : "USB device prepared";
@@ -441,12 +558,39 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
         private set { _progressPercent = value; OnPropertyChanged(); }
     }
 
-    /// <summary>Current status line shown above the progress bar.</summary>
+    /// <summary>The step in progress, shown in bold above the progress bar.</summary>
     public string ProgressMessage
     {
         get => _progressMessage;
         private set { _progressMessage = value; OnPropertyChanged(); }
     }
+
+    /// <summary>The part of the step in progress, shown under it; null when there is none.</summary>
+    public string? ProgressDetail
+    {
+        get => _progressDetail;
+        private set { _progressDetail = value; OnPropertyChanged(); OnPropertyChanged(nameof(HasProgressDetail)); }
+    }
+
+    /// <summary>True when <see cref="ProgressDetail"/> has a value.</summary>
+    public bool HasProgressDetail => !string.IsNullOrEmpty(_progressDetail);
+
+    /// <summary>How much of the step is done, for example "1.6 of 7.1 GB"; null for a step without a size.</summary>
+    public string? ProgressAmount
+    {
+        get => _progressAmount;
+        private set { _progressAmount = value; OnPropertyChanged(); }
+    }
+
+    /// <summary>The chosen driver sets and where each one is; empty without driver sets.</summary>
+    public IReadOnlyList<DriverSetProgressRow> DriverSetRows
+    {
+        get => _driverSetRows;
+        private set { _driverSetRows = value; OnPropertyChanged(); OnPropertyChanged(nameof(HasDriverSetRows)); }
+    }
+
+    /// <summary>True when <see cref="DriverSetRows"/> has rows.</summary>
+    public bool HasDriverSetRows => _driverSetRows.Count > 0;
 
     /// <summary>General status caption shown on the page outside of an active Prepare workflow.</summary>
     public string StatusMessage
@@ -548,7 +692,7 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
         && SelectedBootImage is not null
         && (PrepareAsIso
             ? !string.IsNullOrWhiteSpace(IsoOutputPath)
-            : SelectedDisk is { IsValid: true } && ConfirmErase && !DriverSets.DoesNotFit && !DriverSets.IsLoading);
+            : SelectedDisk is { IsValid: true } && !DriverSets.DoesNotFit && !DriverSets.IsLoading);
 
     /// <summary>Driver sets that can be copied to the USB drive.</summary>
     public DriverSetSelection DriverSets { get; } = new();
@@ -563,8 +707,12 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
 
     /// <summary>Re-fetches the published boot image list.</summary>
     public ICommand RefreshCommand { get; }
-    /// <summary>Starts the destructive download/partition/deploy (or ISO generation) workflow.</summary>
+    /// <summary>Generates the ISO, or for a USB device opens the confirmation that names it.</summary>
     public ICommand PrepareCommand { get; }
+    /// <summary>Erases the confirmed USB device and prepares it.</summary>
+    public ICommand EraseAndPrepareCommand { get; }
+    /// <summary>Closes the erase confirmation without touching the USB device.</summary>
+    public ICommand CancelEraseCommand { get; }
     /// <summary>Cancels an in-progress Prepare workflow.</summary>
     public ICommand CancelCommand { get; }
     /// <summary>Navigates back without starting a workflow.</summary>
@@ -609,30 +757,92 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
 
     private void LoadDisks()
     {
-        Disks.Clear();
-        foreach (var disk in _validator.EnumerateDisks())
+        var previousKeys = Disks.Select(d => DiskKey(d.Info)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var current = SelectedDisk;
+        _choosingDisk = true;
+        try
         {
-            // FR-054: only USB, removable disks ever appear in this list at all. Internal,
-            // fixed, and virtual (e.g. Hyper-V SCSI) disks are excluded entirely rather than
-            // merely grayed out. Validate() still runs below for the disks that DO pass this
-            // filter, to catch the rare case of a USB removable disk that is also the host's
-            // system disk (e.g. booting from a USB stick).
-            if (!disk.BusType.Equals("USB", StringComparison.OrdinalIgnoreCase) || !disk.IsRemovable)
+            Disks.Clear();
+            foreach (var disk in ScanDisks(_validator))
             {
-                continue;
+                Disks.Add(disk);
             }
 
-            var result = _validator.Validate(disk);
-            var label = string.Create(CultureInfo.InvariantCulture,
-                $"Disk {disk.DiskNumber}: {disk.Caption} ({FormatBytes(disk.SizeBytes)}, {disk.BusType})");
-            Disks.Add(new DiskChoice(disk.DiskNumber, label, disk, result.Valid, result.FailureReason, result.Warning));
+            SelectedDisk = ChooseDisk(Disks, current, _diskPickedByUser, previousKeys, _preparedUsbDevices, _preferredDisk);
+        }
+        finally
+        {
+            _choosingDisk = false;
         }
 
-        // Pre-select the first eligible USB disk, if any.
-        SelectedDisk = Disks.FirstOrDefault(d => d.IsValid);
+        _diskPickedByUser = SelectedDisk is not null && _diskPickedByUser && SameDisk(current?.Info, SelectedDisk.Info);
+        _preferredDisk = null;
         OnPropertyChanged(nameof(HasDisks));
         OnPropertyChanged(nameof(IsDiskSelectionEnabled));
+        RaiseFooterChanged();
     }
+
+    /// <summary>
+    /// The USB disks to offer, each validated (FR-054). Internal, fixed and virtual (for example Hyper-V SCSI)
+    /// disks are left out entirely rather than greyed out; validation still catches a USB removable disk
+    /// that is also the host's system disk (booting from a USB stick).
+    /// </summary>
+    internal static IReadOnlyList<DiskChoice> ScanDisks(UsbSafetyValidationService validator) =>
+    [
+        .. validator.EnumerateDisks()
+            .Where(disk => disk.BusType.Equals("USB", StringComparison.OrdinalIgnoreCase) && disk.IsRemovable)
+            .Select(disk =>
+            {
+                var result = validator.Validate(disk);
+                var label = string.Create(CultureInfo.InvariantCulture,
+                    $"Disk {disk.DiskNumber}: {disk.Caption} ({FormatBytes(disk.SizeBytes)}, {disk.BusType})");
+                return new DiskChoice(disk.DiskNumber, label, disk, result.Valid, result.FailureReason, result.Warning);
+            }),
+    ];
+
+    /// <summary>
+    /// The disk to select after a scan: the one asked for, else the current one if it's still there (unless
+    /// it has just been prepared and wasn't picked by hand), else a newly inserted one, else any usable one.
+    /// A disk prepared this session is never selected for you, so the next USB device is picked up even
+    /// while the prepared one is still plugged in.
+    /// </summary>
+    internal static DiskChoice? ChooseDisk(
+        IReadOnlyList<DiskChoice> disks,
+        DiskChoice? current,
+        bool currentPickedByUser,
+        IReadOnlySet<string> previousKeys,
+        ISet<string> prepared,
+        UsbSafetyValidationService.DiskInfo? preferred)
+    {
+        bool Usable(DiskChoice disk) => disk.IsValid && !IsPrepared(disk.Info, prepared);
+
+        if (preferred is not null && disks.FirstOrDefault(d => SameDisk(d.Info, preferred)) is { } asked)
+        {
+            return asked;
+        }
+
+        if (current is not null && disks.FirstOrDefault(d => SameDisk(d.Info, current.Info)) is { } kept
+            && (Usable(kept) || (currentPickedByUser && kept.IsValid)))
+        {
+            return kept;
+        }
+
+        return disks.FirstOrDefault(d => Usable(d) && !previousKeys.Contains(DiskKey(d.Info)))
+            ?? disks.FirstOrDefault(Usable);
+    }
+
+    /// <summary>True when the disk was prepared this session, recognised by its hardware ID.</summary>
+    internal static bool IsPrepared(UsbSafetyValidationService.DiskInfo disk, ISet<string> prepared) =>
+        disk.HardwareId is { } id && prepared.Contains(id);
+
+    /// <summary>True when both describe the same device: by hardware ID when known, else by disk number.</summary>
+    internal static bool SameDisk(UsbSafetyValidationService.DiskInfo? a, UsbSafetyValidationService.DiskInfo? b) =>
+        a is not null && b is not null && (a.HardwareId is not null && b.HardwareId is not null
+            ? string.Equals(a.HardwareId, b.HardwareId, StringComparison.OrdinalIgnoreCase)
+            : a.DiskNumber == b.DiskNumber);
+
+    private static string DiskKey(UsbSafetyValidationService.DiskInfo disk) =>
+        disk.HardwareId ?? string.Create(CultureInfo.InvariantCulture, $"#{disk.DiskNumber}");
 
     private async Task LoadBootImagesAsync()
     {
@@ -664,11 +874,13 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
         OnPropertyChanged(nameof(HasBootImages));
         OnPropertyChanged(nameof(IsBootImageSelectionEnabled));
         StatusMessage = BootImageListStatus(BootImages.Count);
+        _bootImagesLoaded = true;
+        RaiseFooterChanged();
     }
 
-    /// <summary>Status caption once the boot image list has loaded with <paramref name="visibleCount"/> entries.</summary>
+    /// <summary>Status once the boot image list has loaded with <paramref name="visibleCount"/> entries; the footer shows it when there are none.</summary>
     internal static string BootImageListStatus(int visibleCount) => visibleCount > 0
-        ? "Confirm the destructive action, then prepare the USB device."
+        ? "Select a boot image and a USB device to begin."
         : "No production boot images are available yet. An Operator or Administrator user must promote one in the portal.";
 
     /// <summary>
@@ -718,6 +930,24 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
 
     // ── Prepare (destructive) ──────────────────────────────────────────────────
 
+    // An ISO erases nothing, so only a USB device asks first (FR-055).
+    private Task StartAsync()
+    {
+        if (PrepareAsIso)
+        {
+            return GenerateIsoAsync();
+        }
+
+        IsConfirmingErase = true;
+        return Task.CompletedTask;
+    }
+
+    private Task EraseAndPrepareAsync()
+    {
+        IsConfirmingErase = false;
+        return PrepareAsync();
+    }
+
     private async Task PrepareAsync()
     {
         if (SelectedBootImage is null)
@@ -740,7 +970,19 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
         IsComplete = false;
         WasCancelled = false;
         ErrorMessage = null;
-        ProgressPercent = 0;
+        SetProgress("Checking USB device", SelectedDisk.Info.Caption, 0);
+
+        // The chosen sets keep the order they are listed in while they download and copy.
+        var chosenSets = DriverSets.Selected;
+        _driverProgress = chosenSets.Count > 0 ? new DriverSetProgress(chosenSets) : null;
+        DriverSetRows = _driverProgress?.Rows ?? [];
+
+        // The downloads share the bar before the elevated part in proportion to their size.
+        var bootImageBytes = SelectedBootImage.Dto.SizeBytes;
+        var driverBytes = DriverSets.SelectedBytes;
+        var bootImageEnd = driverBytes > 0
+            ? DownloadsStart + (int)((WorkerStart - DownloadsStart) * (bootImageBytes / (double)(bootImageBytes + driverBytes)))
+            : WorkerStart;
 
         var wimPath = Path.Combine(Path.GetTempPath(), $"ci-boot-{Guid.NewGuid():N}.wim");
         _cts = new CancellationTokenSource();
@@ -763,28 +1005,7 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
             DiskSpaceGuard.EnsureFreeSpace(wimPath, SelectedBootImage.Dto.SizeBytes, "download the boot image");
 
             _currentStage = "BID";
-            SetProgress("Checking local cache…", 8);
-            var cachedWimPath = await _cache.TryGetCachedWimAsync(SelectedBootImage.Dto.Sha256Hash, ct);
-
-            if (cachedWimPath is not null)
-            {
-                SetProgress("Using cached boot image…", 55);
-                File.Copy(cachedWimPath, wimPath, overwrite: true);
-            }
-            else
-            {
-                SetProgress("Requesting download URL…", 10);
-                var sas = await _operatorApi.GetBootImageSasAsync(SelectedBootImage.Id, ct);
-
-                SetProgress("Downloading boot image…", 15);
-                await _downloader.DownloadAsync(sas.SasTokenUrl, sas.Sha256Hash, wimPath, ct);
-
-                SetProgress("Caching boot image for future use…", 55);
-                await _cache.SaveAsync(wimPath, SelectedBootImage.Id, SelectedBootImage.Dto.Version, sas.Sha256Hash, ct);
-            }
-
-            // Must run before partitioning so a mislabeled image never erases the USB device.
-            await EnsureWimMatchesCatalogArchitectureAsync(wimPath, SelectedBootImage.Dto, ct);
+            await GetBootImageAsync(SelectedBootImage, wimPath, DownloadsStart, bootImageEnd, ct);
 
             // Resolved and encrypted here, before elevation: the elevated worker has no Operator
             // API client, and the IPC file must never hold a plain-text password.
@@ -792,16 +1013,16 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
             if (IsWifiImageSelected)
             {
                 _currentStage = "WFI";
-                SetProgress("Encrypting Wi-Fi networks for the USB media…", 57);
+                var networks = WifiNetworks.Count == 1 ? "1 network" : $"{WifiNetworks.Count} networks";
+                SetProgress("Encrypting Wi-Fi networks", SelectedLocation is { } location ? $"{networks} for {location.Name}" : networks, bootImageEnd);
                 wifiEnvelope = await BuildWifiEnvelopeAsync(SelectedLocation?.Id, ct);
             }
 
             // Driver files are downloaded and verified here: the elevated worker has no network
             // access, and a failed download must stop before the drive is erased.
-            var (driverFiles, driverSets) = await DownloadDriverSetsAsync(ct);
+            var (driverFiles, driverSets) = await DownloadDriverSetsAsync(chosenSets, bootImageEnd, WorkerStart, ct);
 
             _currentStage = "PRT";
-            SetProgress("Partitioning USB device…", 60);
 
             // Partitioning (diskpart.exe) and boot-partition activation (bootsect.exe) both
             // require Administrator privileges. PrepareElevatedAsync transparently relaunches
@@ -836,17 +1057,22 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
                 driverSets);
             await _preparation.PrepareElevatedAsync(preparationParams, ct);
 
-            SetProgress("USB device prepared successfully.", 100);
+            SetProgress("USB device prepared", null, 100);
             StatusMessage = string.Create(CultureInfo.InvariantCulture,
-                $"Boot image v{SelectedBootImage.Dto.Version} was written to disk {SelectedDisk.DiskNumber} ({SelectedDisk.Info.Caption}, {FormatBytes(SelectedDisk.Info.SizeBytes)}). Boot the target machine from it to start imaging.")
-                + string.Concat(driverSets.Select(s => $"{Environment.NewLine}{s.ModelName}, {s.ReleaseName}"));
+                $"Boot image v{SelectedBootImage.Dto.Version} was written to disk {SelectedDisk.DiskNumber} ({SelectedDisk.Info.Caption}, {FormatBytes(SelectedDisk.Info.SizeBytes)}). Boot the target machine from it to start imaging.");
+            if (SelectedDisk.Info.HardwareId is { } preparedId)
+            {
+                _preparedUsbDevices.Add(preparedId);
+            }
+
+            _diskPickedByUser = false;
             IsComplete = true;
         }
         catch (OperationCanceledException)
         {
             WasCancelled = true;
             StatusMessage = "Preparation cancelled.";
-            ProgressMessage = "Preparation cancelled. Cleaning up temporary files…";
+            SetProgress("Preparation cancelled", "Cleaning up temporary files", ProgressPercent);
         }
         catch (Exception ex)
         {
@@ -859,12 +1085,6 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
             _cts.Dispose();
             _cts = null;
             IsBusy = false;
-
-            // Whatever the outcome (success, failure, or cancellation), the destructive
-            // confirmation must be re-armed explicitly for the next device rather than staying
-            // checked; otherwise a technician could click Prepare again on a newly-inserted
-            // disk without re-confirming the erase.
-            ConfirmErase = false;
         }
     }
 
@@ -888,7 +1108,9 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
         IsComplete = false;
         WasCancelled = false;
         ErrorMessage = null;
-        ProgressPercent = 0;
+        SetProgress("Getting boot image", null, 0);
+        _driverProgress = null;
+        DriverSetRows = [];
 
         var wimPath = Path.Combine(Path.GetTempPath(), $"ci-boot-{Guid.NewGuid():N}.wim");
         _cts = new CancellationTokenSource();
@@ -902,38 +1124,16 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
             _operatorApi.SetAccessToken(token);
 
             DiskSpaceGuard.EnsureFreeSpace(wimPath, SelectedBootImage.Dto.SizeBytes, "download the boot image");
-
-            SetProgress("Checking local cache…", 8);
-            var cachedWimPath = await _cache.TryGetCachedWimAsync(SelectedBootImage.Dto.Sha256Hash, ct);
-
-            if (cachedWimPath is not null)
-            {
-                SetProgress("Using cached boot image…", 25);
-                File.Copy(cachedWimPath, wimPath, overwrite: true);
-            }
-            else
-            {
-                SetProgress("Requesting download URL…", 10);
-                var sas = await _operatorApi.GetBootImageSasAsync(SelectedBootImage.Id, ct);
-
-                SetProgress("Downloading boot image…", 15);
-                await _downloader.DownloadAsync(sas.SasTokenUrl, sas.Sha256Hash, wimPath, ct);
-
-                SetProgress("Caching boot image for future use…", 25);
-                await _cache.SaveAsync(wimPath, SelectedBootImage.Id, SelectedBootImage.Dto.Version, sas.Sha256Hash, ct);
-            }
-
-            await EnsureWimMatchesCatalogArchitectureAsync(wimPath, SelectedBootImage.Dto, ct);
+            await GetBootImageAsync(SelectedBootImage, wimPath, DownloadsStart, IsoStart, ct);
 
             _currentStage = "ISO";
             ct.ThrowIfCancellationRequested();
-            SetProgress("Building bootable ISO…", 30);
+            const string isoStep = "Building bootable ISO";
+            SetProgress(isoStep, null, IsoStart);
 
-            // ISO packaging (copype.cmd/MakeWinPEMedia.cmd) occupies the 30-100% band, remapped
-            // from IsoGenerationService's own internal 0-100% progress, the same remapping
-            // pattern UsbPreparationService's partition/deploy steps already use.
-            void OnIsoProgress(string message, int percent) =>
-                SetProgress(message, 30 + (int)(0.70 * percent));
+            // ISO packaging (copype.cmd/MakeWinPEMedia.cmd) reports its own 0-100, placed after the download.
+            void OnIsoProgress(string detail, int percent) =>
+                SetProgress(isoStep, detail, IsoStart + (100 - IsoStart) * percent / 100);
             await _isoGeneration.GenerateElevatedAsync(wimPath, IsoOutputPath, SelectedBootImage.Dto.Architecture, OnIsoProgress, BuildIsoManifestJson(), ct);
 
             var isoSizeBytes = new FileInfo(IsoOutputPath).Length;
@@ -946,7 +1146,7 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
         {
             WasCancelled = true;
             StatusMessage = "ISO generation cancelled.";
-            ProgressMessage = "ISO generation cancelled. Cleaning up temporary files…";
+            SetProgress("ISO generation cancelled", "Cleaning up temporary files", ProgressPercent);
         }
         catch (Exception ex)
         {
@@ -1034,11 +1234,11 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
             : "cloud-imaging-boot.iso";
 
     /// <summary>Operator-facing architecture label, matching the Portal's Boot Images badge.</summary>
-    private static string DisplayArchitecture(MachineArchitecture architecture) =>
+    internal static string DisplayArchitecture(MachineArchitecture architecture) =>
         architecture == MachineArchitecture.Arm64 ? "ARM64" : "x64";
 
     /// <summary>Operator-facing source label, matching the Portal's Boot Images Source column.</summary>
-    private static string DisplaySource(BootImageBase imageBase) =>
+    internal static string DisplaySource(BootImageBase imageBase) =>
         imageBase == BootImageBase.WindowsRE ? "WinRE" : "WinPE";
 
     /// <summary>
@@ -1090,7 +1290,7 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
             return;
         }
 
-        ProgressMessage = "Cancelling. Waiting for cleanup to finish…";
+        SetProgress("Cancelling", "Waiting for cleanup to finish", ProgressPercent);
         _cts.Cancel();
     }
 
@@ -1098,8 +1298,8 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
     /// Dismisses the success/error/cancelled result modal and resets the workflow so the next
     /// USB device can be prepared immediately, without leaving the app or re-navigating.
     /// Re-scans the disk list (the just-prepared device may have been removed and a new one
-    /// inserted while the modal was open) and requires <see cref="ConfirmErase"/> to be
-    /// re-checked for the next device as a safety measure. The boot image selection is left
+    /// inserted while the modal was open); a device prepared this session is not selected again,
+    /// and every run still asks for its own erase confirmation. The boot image selection is left
     /// as-is since it's almost always the same for consecutive devices.
     /// </summary>
     private void CloseResultDialog()
@@ -1108,9 +1308,9 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
         ErrorMessage = null;
         ErrorReference = null;
         WasCancelled = false;
-        ConfirmErase = false;
-        ProgressPercent = 0;
-        ProgressMessage = string.Empty;
+        SetProgress(string.Empty, null, 0);
+        _driverProgress = null;
+        DriverSetRows = [];
         ResultFilePath = null;
         StatusMessage = PrepareAsIso
             ? "Select an output path to generate another ISO."
@@ -1159,19 +1359,57 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
             return;
         }
 
-        // Download occupies the 15-55% band of the overall workflow (skipped entirely on a cache hit).
-        ProgressPercent = 15 + (int)(40.0 * e.Downloaded / e.Total);
-        ProgressMessage = string.Create(CultureInfo.InvariantCulture,
-            $"Downloading boot image… {FormatBytes(e.Downloaded)} / {FormatBytes(e.Total)}");
+        var (start, end) = _bootImageBand;
+        ProgressPercent = start + (int)((end - start) * (e.Downloaded / (double)e.Total));
+        ProgressAmount = DriverSetSelection.FormatAmount(e.Downloaded, e.Total);
     }
 
-    private void OnPreparationProgress(object? sender, (string Message, int Percent) e)
+    private void OnPreparationProgress(object? sender, UsbPreparationProgress e) => OnUi(() =>
     {
-        // UsbPreparationService already reports the overall 60-100% band for the
-        // partition/deploy/manifest workflow (including the "Requesting Administrator
-        // privileges" step at 58% when an elevation relaunch is required), so no remapping is needed.
-        ProgressPercent = e.Percent;
-        ProgressMessage = e.Message;
+        // The elevated part reports its own 0-100 and fills the bar from WorkerStart.
+        var percent = WorkerStart + (100 - WorkerStart) * e.Percent / 100;
+        if (e.DriverBytesCopied is { } copied && _driverProgress is { } drivers)
+        {
+            drivers.ShowCopy(copied);
+            SetProgress(e.Step, drivers.Detail, percent, drivers.Amount);
+        }
+        else
+        {
+            SetProgress(e.Step, e.Detail, percent);
+        }
+    });
+
+    /// <summary>
+    /// Puts the boot image at <paramref name="wimPath"/>, from the local cache or downloaded, moving
+    /// the bar from <paramref name="start"/> to <paramref name="end"/>.
+    /// </summary>
+    private async Task GetBootImageAsync(BootImageChoice image, string wimPath, int start, int end, CancellationToken ct)
+    {
+        const string step = "Getting boot image";
+        var version = $"v{image.Dto.Version}";
+        SetProgress(step, "Checking the local cache", start);
+        var cachedWimPath = await _cache.TryGetCachedWimAsync(image.Dto.Sha256Hash, ct);
+        if (cachedWimPath is not null)
+        {
+            SetProgress(step, $"Copying {version} from the local cache", start);
+            File.Copy(cachedWimPath, wimPath, overwrite: true);
+        }
+        else
+        {
+            SetProgress(step, "Requesting a download link", start);
+            var sas = await _operatorApi.GetBootImageSasAsync(image.Id, ct);
+
+            _bootImageBand = (start, end);
+            SetProgress(step, $"Downloading {version}", start);
+            await _downloader.DownloadAsync(sas.SasTokenUrl, sas.Sha256Hash, wimPath, ct);
+
+            SetProgress(step, $"Saving {version} in the local cache", end);
+            await _cache.SaveAsync(wimPath, image.Id, image.Dto.Version, sas.Sha256Hash, image.Dto.Architecture, image.Dto.Base, ct);
+        }
+
+        // Must run before partitioning so a mislabeled image never erases the USB device.
+        SetProgress(step, $"Checking {version} is an {DisplayArchitecture(image.Dto.Architecture)} image", end);
+        await EnsureWimMatchesCatalogArchitectureAsync(wimPath, image.Dto, ct);
     }
 
     /// <summary>
@@ -1205,9 +1443,11 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
         }
     }
 
-    private void SetProgress(string message, int percent)
+    private void SetProgress(string step, string? detail, int percent, string? amount = null)
     {
-        ProgressMessage = message;
+        ProgressMessage = step;
+        ProgressDetail = detail;
+        ProgressAmount = amount;
         ProgressPercent = percent;
     }
 
@@ -1255,10 +1495,12 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
     private void OnPropertyChanged([CallerMemberName] string? name = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 
-    /// <summary>Disposes the in-flight cancellation token source, if any (owned by this view model).</summary>
+    /// <summary>Disposes the in-flight cancellation token source, if any, and stops listening to the services this view model shares with the rest of the app.</summary>
     public void Dispose()
     {
         _cts?.Dispose();
+        _downloader.ProgressChanged -= OnDownloadProgress;
+        _preparation.ProgressChanged -= OnPreparationProgress;
         if (_deviceWatcher is not null)
         {
             _deviceWatcher.DeviceChanged -= OnDeviceChanged;
@@ -1335,26 +1577,17 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
         }
     }
 
-    /// <summary>The download progress line, for example "Downloading driver sets (12 of 58 files, 1.1 of 4.8 GB)".</summary>
-    /// <param name="progress">Progress.</param>
-    public static string DriverDownloadText(DriverDownloadProgress progress)
+    private async Task<(IReadOnlyList<PreloadDriverFile> Files, IReadOnlyList<UsbPreparationDriverSet> Sets)> DownloadDriverSetsAsync(IReadOnlyList<MediaBuilderDriverSet> chosen, int start, int end, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(progress);
-        const double Gb = 1024d * 1024 * 1024;
-        return string.Create(CultureInfo.InvariantCulture, $"Downloading driver sets ({progress.Files} of {progress.TotalFiles} files, {progress.Bytes / Gb:0.0} of {progress.TotalBytes / Gb:0.0} GB)");
-    }
-
-    private async Task<(IReadOnlyList<PreloadDriverFile> Files, IReadOnlyList<UsbPreparationDriverSet> Sets)> DownloadDriverSetsAsync(CancellationToken ct)
-    {
-        var chosen = DriverSets.Selected;
-        if (chosen.Count == 0)
+        if (_driverProgress is not { } progress)
         {
             return ([], []);
         }
 
         _currentStage = "DRV";
-        SetProgress("Requesting driver set links...", 58);
-        var refs = chosen.Select(s => new Contracts.Models.Drivers.MediaBuilderDriverSetRef { ModelId = s.ModelId, Release = s.Release }).ToList();
+        const string step = "Downloading driver sets";
+        SetProgress(step, "Requesting download links", start);
+        var refs = chosen.Select(s => new MediaBuilderDriverSetRef { ModelId = s.ModelId, Release = s.Release }).ToList();
         var links = await _operatorApi.GetDriverSetLinksAsync(refs, ct);
 
         // The sets may have changed since the list was loaded, so the files actually linked are checked against the drive.
@@ -1363,7 +1596,13 @@ public sealed class PrepareStorageDeviceViewModel : INotifyPropertyChanged, IDis
             throw new InvalidOperationException(DriverSetSelection.DoesNotFitMessage);
         }
 
-        var files = await _driverDownloads.DownloadAsync(links.Files, progress => SetProgress(DriverDownloadText(progress), 58), async refreshCt => (await _operatorApi.GetDriverSetLinksAsync(refs, refreshCt)).Files, ct);
+        void Show(DriverDownloadProgress downloaded) => OnUi(() =>
+        {
+            progress.ShowDownload(downloaded.Bytes);
+            var share = downloaded.TotalBytes > 0 ? downloaded.Bytes / (double)downloaded.TotalBytes : 1;
+            SetProgress(step, progress.Detail, start + (int)((end - start) * share), progress.Amount);
+        });
+        var files = await _driverDownloads.DownloadAsync(progress.Plan(links.Files), Show, async refreshCt => (await _operatorApi.GetDriverSetLinksAsync(refs, refreshCt)).Files, ct);
         var sets = chosen.Select(s => new UsbPreparationDriverSet
         {
             ModelId = s.ModelId,

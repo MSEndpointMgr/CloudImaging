@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -17,7 +18,7 @@ public sealed record PreloadDriverFile(string Sha256, string FileName, long Size
 /// <summary>Driver download progress.</summary>
 /// <param name="Files">Files done.</param>
 /// <param name="TotalFiles">Files in total.</param>
-/// <param name="Bytes">Bytes done.</param>
+/// <param name="Bytes">Bytes done, including the part of the file in progress; files are handled in the order given.</param>
 /// <param name="TotalBytes">Bytes in total.</param>
 public sealed record DriverDownloadProgress(int Files, int TotalFiles, long Bytes, long TotalBytes);
 
@@ -44,6 +45,9 @@ public sealed partial class DriverSetDownloadService
 
     // Links are renewed this long before they expire.
     private static readonly TimeSpan LinkRefreshMargin = TimeSpan.FromMinutes(5);
+
+    /// <summary>Progress inside a file is reported at most this often.</summary>
+    internal const int ProgressIntervalMs = 250;
 
     internal const string MetadataFileName = "metadata.json";
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -94,6 +98,7 @@ public sealed partial class DriverSetDownloadService
         var result = new List<PreloadDriverFile>();
         var failed = 0;
         long bytes = 0;
+        var throttle = Stopwatch.StartNew();
         Dictionary<string, MediaBuilderDriverFile>? fresh = null;
         for (var index = 0; index < files.Count; index++)
         {
@@ -110,7 +115,15 @@ public sealed partial class DriverSetDownloadService
             }
 
             progress?.Invoke(new DriverDownloadProgress(index, files.Count, bytes, totalBytes));
-            var local = await EnsureLocalAsync(file, ct);
+            var (done, current) = (bytes, index);
+            var local = await EnsureLocalAsync(file, partial =>
+            {
+                if (progress is not null && throttle.ElapsedMilliseconds >= ProgressIntervalMs)
+                {
+                    throttle.Restart();
+                    progress(new DriverDownloadProgress(current, files.Count, done + partial, totalBytes));
+                }
+            }, ct);
             if (local is null)
             {
                 failed++;
@@ -132,7 +145,7 @@ public sealed partial class DriverSetDownloadService
         return result;
     }
 
-    private async Task<PreloadDriverFile?> EnsureLocalAsync(MediaBuilderDriverFile file, CancellationToken ct)
+    private async Task<PreloadDriverFile?> EnsureLocalAsync(MediaBuilderDriverFile file, Action<long> onBytes, CancellationToken ct)
     {
         // Values from the service become folder and file names, so only a hex hash and a bare file name are accepted.
         var fileName = Path.GetFileName(file.FileName);
@@ -173,7 +186,7 @@ public sealed partial class DriverSetDownloadService
 
                     await using var input = await response.Content.ReadAsStreamAsync(ct);
                     await using var output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-                    var hash = await DriverSetPreloadCopier.CopyHashingAsync(input, output, file.SizeBytes, ct);
+                    var hash = await DriverSetPreloadCopier.CopyHashingAsync(input, output, file.SizeBytes, onBytes, ct);
                     if (!string.Equals(hash, sha, StringComparison.OrdinalIgnoreCase))
                     {
                         throw new InvalidDataException("The downloaded driver file does not match its checksum.");
@@ -286,18 +299,19 @@ public static class DriverSetPreloadCopier
     /// <summary>A copy failed its hash check.</summary>
     public const string DamagedMessage = "A driver file was damaged while copying to the USB drive. Prepare the drive again.";
 
-    /// <summary>Copies every file.</summary>
+    /// <summary>Copies every file, in the order given.</summary>
     /// <param name="cacheRoot">The <c>CloudImagingCache</c> folder on the CACHE partition.</param>
     /// <param name="files">Files to copy.</param>
-    /// <param name="progress">Files copied and total.</param>
+    /// <param name="progress">Bytes copied so far: after each file, and a few times a second inside a large one.</param>
     /// <param name="ct">Cancellation.</param>
-    public static async Task CopyAsync(string cacheRoot, IReadOnlyList<PreloadDriverFile> files, Action<int, int>? progress, CancellationToken ct = default)
+    public static async Task CopyAsync(string cacheRoot, IReadOnlyList<PreloadDriverFile> files, Action<long>? progress, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(files);
         var root = Path.Combine(cacheRoot, "drivers");
-        for (var index = 0; index < files.Count; index++)
+        var throttle = Stopwatch.StartNew();
+        long copied = 0;
+        foreach (var file in files)
         {
-            var file = files[index];
             var fileName = Path.GetFileName(file.FileName);
             if (!DriverSetDownloadService.IsSha256(file.Sha256) || string.IsNullOrWhiteSpace(fileName) || fileName != file.FileName)
             {
@@ -308,10 +322,18 @@ public static class DriverSetPreloadCopier
             DriverSetDownloadService.TryDeleteDirectory(dir);
             Directory.CreateDirectory(dir);
             string hash;
+            var before = copied;
             await using (var input = new FileStream(file.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true))
             await using (var output = new FileStream(Path.Combine(dir, fileName), FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
             {
-                hash = await CopyHashingAsync(input, output, ct);
+                hash = await CopyHashingAsync(input, output, 0, partial =>
+                {
+                    if (progress is not null && throttle.ElapsedMilliseconds >= DriverSetDownloadService.ProgressIntervalMs)
+                    {
+                        throttle.Restart();
+                        progress(before + partial);
+                    }
+                }, ct);
             }
 
             if (!string.Equals(hash, file.Sha256, StringComparison.OrdinalIgnoreCase))
@@ -322,21 +344,23 @@ public static class DriverSetPreloadCopier
 
             var metadata = new DriverCacheMetadata(file.Sha256.ToLowerInvariant(), fileName, file.SizeBytes, DateTimeOffset.UtcNow);
             await File.WriteAllTextAsync(Path.Combine(dir, DriverSetDownloadService.MetadataFileName), JsonSerializer.Serialize(metadata, DriverSetDownloadService.Json), ct);
-            progress?.Invoke(index + 1, files.Count);
+            copied += file.SizeBytes;
+            progress?.Invoke(copied);
         }
     }
 
     /// <summary>Copies while hashing.</summary>
     /// <returns>Lower-case hex SHA-256 of the copied bytes.</returns>
-    public static Task<string> CopyHashingAsync(Stream input, Stream output, CancellationToken ct) => CopyHashingAsync(input, output, 0, ct);
+    public static Task<string> CopyHashingAsync(Stream input, Stream output, CancellationToken ct) => CopyHashingAsync(input, output, 0, null, ct);
 
     /// <summary>Copies while hashing.</summary>
     /// <param name="input">Source.</param>
     /// <param name="output">Target.</param>
     /// <param name="maxBytes">Stops with <see cref="InvalidDataException"/> past this many bytes; 0 for no limit.</param>
+    /// <param name="progress">Bytes copied so far, after every chunk.</param>
     /// <param name="ct">Cancellation.</param>
     /// <returns>Lower-case hex SHA-256 of the copied bytes.</returns>
-    public static async Task<string> CopyHashingAsync(Stream input, Stream output, long maxBytes, CancellationToken ct)
+    public static async Task<string> CopyHashingAsync(Stream input, Stream output, long maxBytes, Action<long>? progress, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
@@ -354,6 +378,7 @@ public static class DriverSetPreloadCopier
 
             sha.AppendData(buffer, 0, read);
             await output.WriteAsync(buffer.AsMemory(0, read), ct);
+            progress?.Invoke(total);
         }
 
         return Convert.ToHexStringLower(sha.GetHashAndReset());

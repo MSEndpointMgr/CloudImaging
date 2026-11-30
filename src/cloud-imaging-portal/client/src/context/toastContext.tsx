@@ -7,12 +7,12 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Loader2, CheckCircle2, XCircle, Info, X } from 'lucide-react';
+import { Loader2, CheckCircle2, XCircle, Info, TriangleAlert, X } from 'lucide-react';
 import { Button } from '../components/ui/button.tsx';
 import { cn } from '../lib/utils';
 
 /** Visual/semantic state of a notification (mirrors the Azure/Intune portal toasts). */
-export type ToastStatus = 'loading' | 'success' | 'error' | 'info';
+export type ToastStatus = 'loading' | 'success' | 'error' | 'warning' | 'info';
 
 export interface ToastOptions {
   /** Short bold headline, e.g. "Saving branding settings". */
@@ -51,6 +51,8 @@ const DEFAULT_DURATION: Record<ToastStatus, number | null> = {
   loading: null,
   success: 4000,
   error: 7000,
+  // A warning usually explains something to fix, so it stays longest.
+  warning: 10000,
   info: 5000,
 };
 
@@ -176,6 +178,7 @@ const STATUS_ICON: Record<ToastStatus, React.ReactElement> = {
   loading: <Loader2 className="h-5 w-5 animate-spin text-primary" aria-hidden="true" />,
   success: <CheckCircle2 className="h-5 w-5 animate-pop text-emerald-500" aria-hidden="true" />,
   error: <XCircle className="h-5 w-5 animate-pop text-destructive" aria-hidden="true" />,
+  warning: <TriangleAlert className="h-5 w-5 animate-pop text-amber-600 dark:text-amber-400" aria-hidden="true" />,
   info: <Info className="h-5 w-5 text-primary" aria-hidden="true" />,
 };
 
@@ -183,6 +186,7 @@ const STATUS_ACCENT: Record<ToastStatus, string> = {
   loading: 'before:bg-primary',
   success: 'before:bg-emerald-500',
   error: 'before:bg-destructive',
+  warning: 'before:bg-amber-500',
   info: 'before:bg-primary',
 };
 

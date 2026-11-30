@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Management;
 using Microsoft.Extensions.Logging;
@@ -60,10 +61,8 @@ public sealed partial class UsbPartitionProvisioningService
     /// action is taken.
     /// </param>
     /// <param name="onProgress">
-    /// Reports a friendly message plus a 0-100 percent completion of just this partitioning
-    /// step (the caller remaps that into its own overall-progress band). Three distinct stages
-    /// are reported — erase/initialize, boot partition, cache partition — instead of a single
-    /// flat "partitioning…" message, so the UI can show real sub-step detail.
+    /// The part in progress (erasing, then each partition by number, type and size) and a 0-100
+    /// percent of just this partitioning step; the caller places it in its own progress bar.
     /// </param>
     /// <param name="diskLabel">
     /// Friendly display name (e.g. the disk's <c>Caption</c>, "SanDisk Extreme Pro USB Device")
@@ -88,18 +87,18 @@ public sealed partial class UsbPartitionProvisioningService
         LogStarting(_logger, diskNumber);
         using var formatPromptPause = await ShellHardwareDetectionPause.BeginAsync(_logger);
 
-        onProgress?.Invoke($"Erasing and initializing {label}…", 0);
+        onProgress?.Invoke($"Erasing {label}", 0);
         await RunDiskpartScriptAsync(BuildCleanAndConvertScript(diskNumber), ct);
 
         ct.ThrowIfCancellationRequested();
-        onProgress?.Invoke($"Creating boot partition (FAT32) on {label}…", 35);
+        onProgress?.Invoke(string.Create(CultureInfo.InvariantCulture, $"Formatting partition 1 of 2: BOOT (FAT32, {BootPartitionSizeMb / 1024.0:0.0} GB)"), 35);
         await RunDiskpartScriptAsync(BuildBootPartitionScript(diskNumber), ct);
 
         ct.ThrowIfCancellationRequested();
-        onProgress?.Invoke($"Creating cache partition (NTFS) on {label}…", 70);
+        onProgress?.Invoke(string.Create(CultureInfo.InvariantCulture, $"Formatting partition 2 of 2: CACHE (NTFS, {CachePartitionBytes(diskSizeBytes) / (1024.0 * 1024 * 1024):0.0} GB)"), 70);
         await RunDiskpartScriptAsync(BuildCachePartitionScript(diskNumber), ct);
 
-        onProgress?.Invoke($"{label} partitioned successfully.", 100);
+        onProgress?.Invoke($"{label} partitioned", 100);
         LogComplete(_logger, diskNumber);
     }
 
