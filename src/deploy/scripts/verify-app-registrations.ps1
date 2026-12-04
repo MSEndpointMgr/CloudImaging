@@ -28,9 +28,10 @@
     Application (client) ID of the Cloud Imaging Media Builder app registration (Registration 3).
 
 .PARAMETER TenantId
-    Tenant (directory) ID or domain to sign in to. Optional, but recommended if you have access
-    to more than one Entra tenant, since otherwise the sign-in lands in whichever tenant your
-    browser session defaults to.
+    Tenant (directory) ID or primary domain holding the three registrations, shown as
+    'Directory (tenant) ID' on each registration's Overview page. Required: an existing Microsoft
+    Graph session or a cached browser sign-in for another tenant otherwise makes every
+    registration look missing.
 
 .EXAMPLE
     .\verify-app-registrations.ps1 `
@@ -51,6 +52,8 @@ param(
     [Parameter(Mandatory)]
     [string] $MediaBuilderClientId,
 
+    [Parameter(Mandatory)]
+    [ValidateNotNullOrEmpty()]
     [string] $TenantId
 )
 
@@ -93,7 +96,7 @@ function Get-App {
     }
     if (-not $app) {
         Write-Host "  [FAIL] $Label app registration not found for client ID $ClientId" -ForegroundColor Red
-        Write-Host "         Check the client ID, and that the registration lives in the tenant shown above." -ForegroundColor Red
+        Write-Host "         Check the client ID, and that the registration lives in tenant $($ctx.TenantId) (the -TenantId you passed)." -ForegroundColor Red
         $script:failCount++
     }
     return $app
@@ -111,15 +114,23 @@ if ($authModule.Version.Major -ne $appsModule.Version.Major) {
     throw "Microsoft.Graph.Authentication $($authModule.Version) and Microsoft.Graph.Applications $($appsModule.Version) are different major versions. Run: Update-Module Microsoft.Graph.Authentication, Microsoft.Graph.Applications"
 }
 
+# Only an existing session already on the requested tenant (by ID) is reused. Anything else is
+# disconnected first, because Connect-MgGraph can otherwise silently reuse a cached sign-in for
+# another tenant, and every registration then reads as not found.
 $ctx = Get-MgContext
-if (-not $ctx -or 'Application.Read.All' -notin $ctx.Scopes -or ($TenantId -and $ctx.TenantId -ne $TenantId)) {
-    Write-Host "Connecting to Microsoft Graph (browser sign-in will open)..."
-    if ($TenantId) {
-        Connect-MgGraph -Scopes 'Application.Read.All' -TenantId $TenantId | Out-Null
-    } else {
-        Connect-MgGraph -Scopes 'Application.Read.All' | Out-Null
+if (-not $ctx -or 'Application.Read.All' -notin $ctx.Scopes -or $ctx.TenantId -ne $TenantId) {
+    if ($ctx) {
+        Disconnect-MgGraph | Out-Null
     }
+    Write-Host "Connecting to Microsoft Graph tenant $TenantId (browser sign-in will open)..."
+    Connect-MgGraph -Scopes 'Application.Read.All' -TenantId $TenantId -NoWelcome
     $ctx = Get-MgContext
+}
+
+# A domain can't be compared to the context's tenant ID, so this only catches a GUID mismatch.
+$tenantGuid = [guid]::Empty
+if ([guid]::TryParse($TenantId, [ref] $tenantGuid) -and $ctx.TenantId -ne $tenantGuid.ToString()) {
+    throw "Signed in to tenant $($ctx.TenantId), not $TenantId. Run Disconnect-MgGraph, then run this script again and sign in with an account from tenant $TenantId."
 }
 
 Write-Host "Connected to tenant $($ctx.TenantId) as $($ctx.Account)."
