@@ -16,8 +16,6 @@ namespace CloudImaging.Client.Services;
 /// </summary>
 public sealed partial class DevicePostureDetector
 {
-    // EFI_GLOBAL_VARIABLE namespace defined by the UEFI specification.
-    private const string EfiGlobalVariableGuid = "{8BE4DF61-93CA-11D2-AA0D-00E098032B8C}";
     private const int ErrorInvalidFunction = 1;
     private const int ErrorEnvVarNotFound = 203;
 
@@ -101,14 +99,13 @@ public sealed partial class DevicePostureDetector
         try
         {
             // Reading UEFI variables needs SeSystemEnvironmentPrivilege, held but disabled by default.
-            if (!TryEnablePrivilege("SeSystemEnvironmentPrivilege"))
+            if (!UefiFirmware.TryEnableSystemEnvironmentPrivilege())
             {
                 LogDetectionFailed(_logger, "SeSystemEnvironmentPrivilege", new Win32Exception(Marshal.GetLastWin32Error()).Message);
             }
 
             var buffer = new byte[1];
-            var read = GetFirmwareEnvironmentVariableEx("SecureBoot", EfiGlobalVariableGuid, buffer, (uint)buffer.Length, out _);
-            var error = read == 0 ? Marshal.GetLastWin32Error() : 0;
+            var read = UefiFirmware.ReadGlobal("SecureBoot", buffer, out var error);
             var state = MapSecureBoot(read == 0 ? null : buffer[0], error);
             if (state == SecureBootState.Unknown)
             {
@@ -212,30 +209,6 @@ public sealed partial class DevicePostureDetector
         return signatures;
     }
 
-    private static bool TryEnablePrivilege(string privilege)
-    {
-        if (!OpenProcessToken(GetCurrentProcess(), TokenAdjustPrivileges | TokenQuery, out var token))
-        {
-            return false;
-        }
-
-        try
-        {
-            if (!LookupPrivilegeValue(null, privilege, out var luid))
-            {
-                return false;
-            }
-
-            var privileges = new TokenPrivileges { PrivilegeCount = 1, Luid = luid, Attributes = SePrivilegeEnabled };
-            return AdjustTokenPrivileges(token, false, ref privileges, 0, IntPtr.Zero, IntPtr.Zero)
-                && Marshal.GetLastWin32Error() == 0;
-        }
-        finally
-        {
-            CloseHandle(token);
-        }
-    }
-
     [LoggerMessage(Level = LogLevel.Information, Message = "Device posture: firmware mode {FirmwareMode}, Secure Boot {SecureBoot}, TPM {Tpm}, power {PowerSource}.")]
     private static partial void LogPosture(ILogger logger, FirmwareMode firmwareMode, SecureBootState secureBoot, TpmPresence tpm, PowerSource powerSource);
 
@@ -244,24 +217,6 @@ public sealed partial class DevicePostureDetector
 
     // ── Win32 interop ────────────────────────────────────────────────────────
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Luid
-    {
-        public uint LowPart;
-        public int HighPart;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct TokenPrivileges
-    {
-        public uint PrivilegeCount;
-        public Luid Luid;
-        public uint Attributes;
-    }
-
-    private const uint TokenAdjustPrivileges = 0x0020;
-    private const uint TokenQuery = 0x0008;
-    private const uint SePrivilegeEnabled = 0x0002;
     private const byte NoSystemBattery = 128;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -281,30 +236,6 @@ public sealed partial class DevicePostureDetector
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetFirmwareType(out uint firmwareType);
 
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "GetFirmwareEnvironmentVariableExW")]
-    private static extern uint GetFirmwareEnvironmentVariableEx(string name, string guid, [Out] byte[] buffer, uint size, out uint attributes);
-
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint EnumSystemFirmwareTables(uint firmwareTableProviderSignature, [Out] byte[]? buffer, uint bufferSize);
-
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr GetCurrentProcess();
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool CloseHandle(IntPtr handle);
-
-    [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
-
-    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern bool LookupPrivilegeValue(string? systemName, string name, out Luid luid);
-
-    [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool AdjustTokenPrivileges(
-        IntPtr tokenHandle,
-        bool disableAllPrivileges,
-        ref TokenPrivileges newState,
-        uint bufferLength,
-        IntPtr previousState,
-        IntPtr returnLength);
 }

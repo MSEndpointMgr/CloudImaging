@@ -10,9 +10,10 @@ namespace CloudImaging.Contracts.Models;
 /// downloads and replaces the local <c>\sources\boot.wim</c> in place (T071b, FR-059a). This
 /// is safe because WinPE loads the entire WIM into RAM at boot via the RAMDISK boot option,
 /// so the on-disk file is not locked once the Client is running and can be overwritten
-/// without affecting the current session.
+/// without affecting the current session. A record, so the Client's update copies every field
+/// with <c>with</c> instead of listing them, and a field added later is never dropped.
 /// </summary>
-public sealed class UsbPreparationManifest
+public sealed record UsbPreparationManifest
 {
     /// <summary>File name this manifest is written under, at the root of the BOOT partition.</summary>
     public const string FileName = "cloudimaging-manifest.json";

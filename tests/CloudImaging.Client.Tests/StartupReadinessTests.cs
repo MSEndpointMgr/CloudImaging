@@ -202,14 +202,29 @@ public sealed class StartupReadinessTests
         Func<CancellationToken, Task<BootImageUpdateCheck>> checkUpdate,
         string? adapter = "Intel Ethernet (10.0.0.5)",
         Func<Action<BootImageUpdateProgress>, CancellationToken, Task<BootImageApplyResult>>? applyUpdate = null,
-        Action? restart = null) =>
+        Action? restart = null,
+        Func<bool>? holdRestart = null) =>
         new(_ => Task.FromResult(new GatewayProbeResult(gateway, null)), false,
             findLocalDisks: () => [Disk],
             findNetworkAdapter: () => adapter,
             networkWait: TimeSpan.FromMilliseconds(50),
             checkBootImageUpdate: checkUpdate,
             applyBootImageUpdate: applyUpdate,
-            restartDevice: restart);
+            restartDevice: restart,
+            holdRestart: holdRestart);
+
+    private static Task<BootImageUpdateCheck> Offering(CancellationToken _) =>
+        Task.FromResult(new BootImageUpdateCheck(BootImageUpdateStatus.UpdateAvailable, "2026.10.2", "2026.10.1"));
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (!condition())
+        {
+            DateTime.UtcNow.Should().BeBefore(deadline, "the screen should reach that state within seconds");
+            await Task.Delay(10);
+        }
+    }
 
     [Fact]
     public async Task Update_IsSkipped_WithoutAskingTheService_WhenThereIsNoNetwork()
@@ -241,13 +256,13 @@ public sealed class StartupReadinessTests
     }
 
     [Fact]
-    public async Task Update_HoldsStartup_ShowsProgress_ThenAsksForARestart()
+    public async Task Update_IsFollowedOnScreen_ThenCountsDownToARestart()
     {
-        var seen = new List<(string Detail, int? Percent)>();
-        var restarted = false;
+        var seen = new List<(string Heading, string Lead, string Detail, int? Percent, bool Caution)>();
+        var restarts = 0;
+        var covered = false;
         StartupViewModel? vm = null;
-        vm = ChecksWithUpdate(GatewayReachability.Reachable,
-            _ => Task.FromResult(new BootImageUpdateCheck(BootImageUpdateStatus.UpdateAvailable, "2026.10.2")),
+        vm = ChecksWithUpdate(GatewayReachability.Reachable, Offering,
             applyUpdate: (report, ct) =>
             {
                 ct.CanBeCanceled.Should().BeFalse("the startup time limit must not cut a boot image download short");
@@ -260,57 +275,124 @@ public sealed class StartupReadinessTests
                 {
                     report(p);
                     vm!.RestartRequired.Should().BeFalse();
-                    seen.Add((vm.UpdateCheck.Detail, vm.UpdateCheck.Percent));
+                    seen.Add((vm.Heading, vm.Lead, vm.UpdateCheck.Detail, vm.UpdateCheck.Percent, vm.IsUpdating));
                 }
                 return Task.FromResult(BootImageApplyResult.Applied);
             },
-            restart: () => restarted = true);
+            restart: () => restarts++,
+            holdRestart: () => covered);
 
         var readiness = await vm.RunAsync();
 
+        const string heading = "Updating the boot image";
+        const string lead = "From 2026.10.1 to 2026.10.2 on this USB drive";
         seen.Should().Equal(
-            ("Downloading 2026.10.2: 320 of 640 MB", 50),
-            ("Verifying 2026.10.2…", 40),
-            ("Writing 2026.10.2 to the USB drive…", 30));
+            (heading, lead, "Downloading: 320 of 640 MB", 50, true),
+            (heading, lead, "Verifying the download…", 40, true),
+            (heading, lead, "Writing to the USB drive…", 30, true));
         readiness.RestartRequired.Should().BeTrue();
-        vm.RestartRequired.Should().BeTrue();
+        vm.Heading.Should().Be("Boot image updated");
+        vm.Lead.Should().Be("This USB drive now has 2026.10.2");
+        vm.IsUpdating.Should().BeFalse("the caution ends with the update");
+        vm.HasUpdateProblem.Should().BeFalse();
         vm.UpdateCheck.State.Should().Be(StartupCheckState.Passed);
-        vm.UpdateCheck.Detail.Should().Be("Updated to 2026.10.2. Restart the device to start from it.");
-        vm.UpdateCheck.Badge.Should().Be("Restart required");
+        vm.UpdateCheck.Detail.Should().Be("Updated to 2026.10.2.");
+        vm.UpdateCheck.HasBadge.Should().BeFalse("the countdown says what happens next");
         vm.UpdateCheck.HasPercent.Should().BeFalse();
+        vm.RestartCountdownPercent.Should().Be(100);
 
-        vm.RestartCommand.Execute(null);
-        restarted.Should().BeTrue();
+        // The countdown of Imaging Complete: it starts over while the log viewer covers it.
+        covered = true;
+        for (var i = 0; i < 30; i++)
+        {
+            vm.TickRestartCountdown();
+        }
+        restarts.Should().Be(0, "the technician cannot see the countdown behind the log viewer");
+        vm.RestartCountdownSecondsRemaining.Should().Be(10);
+
+        covered = false;
+        for (var i = 0; i < 9; i++)
+        {
+            vm.TickRestartCountdown();
+        }
+        restarts.Should().Be(0);
+        vm.TickRestartCountdown();
+        vm.TickRestartCountdown();
+        restarts.Should().Be(1, "the device restarts once, when the countdown reaches zero");
     }
 
     [Fact]
-    public async Task Update_ThatCannotBeWritten_KeepsTheCurrentImage_AndCarriesOn()
+    public async Task Update_ThatFails_WaitsForContinue_AndKeepsTheCurrentImage()
     {
-        var vm = ChecksWithUpdate(GatewayReachability.Reachable,
-            _ => Task.FromResult(new BootImageUpdateCheck(BootImageUpdateStatus.UpdateAvailable, "2026.10.2")),
+        var vm = ChecksWithUpdate(GatewayReachability.Reachable, Offering,
             applyUpdate: (_, _) => Task.FromResult(BootImageApplyResult.Kept));
 
-        var readiness = await vm.RunAsync();
+        var run = vm.RunAsync();
+        await WaitUntil(() => vm.HasUpdateProblem);
+
+        run.IsCompleted.Should().BeFalse("the problem must not flash by before Operation Selection opens");
+        vm.Heading.Should().Be("The boot image was not updated");
+        vm.Lead.Should().Be("This USB drive keeps 2026.10.1 and still starts");
+        vm.UpdateCheck.State.Should().Be(StartupCheckState.Warning);
+        vm.UpdateCheck.Detail.Should().Be("Could not update to 2026.10.2.");
+        vm.IsUpdating.Should().BeFalse();
+
+        vm.ContinueCommand.Execute(null);
+        var readiness = await run;
 
         readiness.RestartRequired.Should().BeFalse();
-        vm.RestartRequired.Should().BeFalse();
-        vm.UpdateCheck.State.Should().Be(StartupCheckState.Skipped);
-        vm.UpdateCheck.Detail.Should().Be("Could not update. The current boot image is kept.");
-        vm.UpdateCheck.HasBadge.Should().BeFalse();
+        readiness.CanReachService.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(BootImageApplyResult.NoRoom, "This USB drive keeps 2026.10.1 and still starts. Prepare it again in Media Builder to make room for updates.", "No room for 2026.10.2 on the USB drive.", false)]
+    [InlineData(BootImageApplyResult.WriteProtected, "This USB drive keeps 2026.10.1 and still starts. Turn off its write protection and try again, or continue.", "The USB drive is write-protected.", true)]
+    [InlineData(BootImageApplyResult.Kept, "This USB drive keeps 2026.10.1 and still starts", "Could not update to 2026.10.2.", true)]
+    public async Task Update_ThatFails_SaysWhatCanBeDone(BootImageApplyResult result, string lead, string detail, bool canTryAgain)
+    {
+        var vm = ChecksWithUpdate(GatewayReachability.Reachable, Offering, applyUpdate: (_, _) => Task.FromResult(result));
+
+        var run = vm.RunAsync();
+        await WaitUntil(() => vm.HasUpdateProblem);
+
+        vm.Heading.Should().Be("The boot image was not updated");
+        vm.Lead.Should().Be(lead);
+        vm.UpdateCheck.State.Should().Be(StartupCheckState.Warning);
+        vm.UpdateCheck.Detail.Should().Be(detail);
+        vm.CanTryAgain.Should().Be(canTryAgain, "Try again is only offered when a second try can work");
+
+        vm.ContinueCommand.Execute(null);
+        (await run).RestartRequired.Should().BeFalse();
     }
 
     [Fact]
-    public async Task Update_ThatRemovedTheOldImage_ButCouldNotWriteTheNewOne_SaysTheDriveNeedsPreparing()
+    public async Task Update_ThatLeavesTheDriveWithoutABootImage_SaysSo_AndTryAgainWritesIt()
     {
-        var vm = ChecksWithUpdate(GatewayReachability.Reachable,
-            _ => Task.FromResult(new BootImageUpdateCheck(BootImageUpdateStatus.UpdateAvailable, "2026.10.2")),
-            applyUpdate: (_, _) => Task.FromResult(BootImageApplyResult.MediaWithoutBootImage));
+        var leads = new List<string>();
+        StartupViewModel? vm = null;
+        vm = ChecksWithUpdate(GatewayReachability.Reachable, Offering,
+            applyUpdate: (_, _) =>
+            {
+                leads.Add(vm!.Lead);
+                return Task.FromResult(leads.Count == 1 ? BootImageApplyResult.MediaWithoutBootImage : BootImageApplyResult.Applied);
+            });
 
-        var readiness = await vm.RunAsync();
+        var run = vm.RunAsync();
+        await WaitUntil(() => vm.HasUpdateProblem);
 
-        readiness.RestartRequired.Should().BeFalse("the drive no longer starts, so a restart is the wrong advice");
+        run.IsCompleted.Should().BeFalse();
+        vm.Heading.Should().Be("This USB drive no longer starts");
+        vm.Lead.Should().Be("Try again, or prepare it again in Media Builder before you restart. This device can still be imaged now.");
         vm.UpdateCheck.State.Should().Be(StartupCheckState.Failed);
-        vm.UpdateCheck.Detail.Should().Be("Could not write the new boot image. Prepare the USB drive again before restarting.");
+        vm.UpdateCheck.Detail.Should().Be("Could not write 2026.10.2 to the USB drive.");
+
+        vm.TryAgainCommand.Execute(null);
+        var readiness = await run;
+
+        leads.Should().Equal("From 2026.10.1 to 2026.10.2 on this USB drive", "Writing 2026.10.2 to this USB drive");
+        readiness.RestartRequired.Should().BeTrue();
+        vm.Heading.Should().Be("Boot image updated");
+        vm.HasUpdateProblem.Should().BeFalse();
     }
 
     [Fact]
