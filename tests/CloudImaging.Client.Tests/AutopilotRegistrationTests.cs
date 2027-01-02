@@ -233,6 +233,41 @@ public sealed class AutopilotRegistrationTests : IDisposable
     }
 
     [Fact]
+    public async Task Flow_FollowsARetriedImport_AfterTheFirstImportFailed()
+    {
+        StageTooling();
+        var requestId = Guid.NewGuid();
+        var statusKey = $"GET /api/v1/autopilot/registrations/{requestId}";
+        var handler = new ScriptedHandler();
+        handler.Respond("POST /api/v1/autopilot/registrations", HttpStatusCode.Created, new { requestId, referenceCode = "AP-7K3Q9", state = "PendingApproval", statusToken = "t" });
+        handler.Respond(statusKey, HttpStatusCode.OK, new { requestId, referenceCode = "AP-7K3Q9", state = "ImportFailed", importErrorName = "ZtdDeviceAssignedToOtherTenant" });
+        var vm = new AutopilotRegistrationViewModel(
+            new DeviceGatewayApiClient(new HttpClient(handler) { BaseAddress = new Uri("https://gw.example.com") }),
+            Capture(WritesReport),
+            navigateBack: () => { },
+            new SystemClockSynchronizationService(ntpServers: []),
+            readIdentity: () => new DeviceIdentity("SN-1", "Contoso", "Laptop 7", null, null),
+            pollInterval: TimeSpan.FromMilliseconds(10));
+
+        vm.Start();
+        await WaitUntilAsync(() => vm.Stage == AutopilotFlowStage.Finished);
+
+        vm.RequestState.Should().Be(AutopilotRegistrationState.ImportFailed);
+        vm.IsNegativeOutcome.Should().BeTrue();
+        vm.Detail.Should().Be("Intune reported: ZtdDeviceAssignedToOtherTenant");
+
+        // The approver retries from the portal: the device follows the new import to its outcome.
+        handler.Respond(statusKey, HttpStatusCode.OK, new { requestId, referenceCode = "AP-7K3Q9", state = "Importing" });
+        await WaitUntilAsync(() => vm.Stage == AutopilotFlowStage.Waiting);
+        vm.HasDetail.Should().BeFalse();
+
+        handler.Respond(statusKey, HttpStatusCode.OK, new { requestId, referenceCode = "AP-7K3Q9", state = "Imported", groupTag = "EMEA-SE-STD" });
+        await WaitUntilAsync(() => vm.IsPositiveOutcome);
+        vm.Title.Should().Be("Registered with Autopilot");
+        vm.GroupTag.Should().Be("EMEA-SE-STD");
+    }
+
+    [Fact]
     public async Task Flow_SubmitsTheHash_ThenReportsTheDecision()
     {
         StageTooling();

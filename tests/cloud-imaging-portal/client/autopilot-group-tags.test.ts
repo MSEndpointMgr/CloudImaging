@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { groupTagChange, preProvisioningLabel, resolveTemplate, stateLabel, stateVariant, validateGroupTagDefinition, validateResolvedTag, type GroupTagKind } from '../../../src/cloud-imaging-portal/client/src/lib/autopilot.ts';
+import { groupTagChange, preProvisioningLabel, resolveTemplate, retryGroupTagId, stateLabel, stateVariant, validateGroupTagDefinition, validateResolvedTag, type AutopilotRequest, type GroupTagKind, type GroupTagOption } from '../../../src/cloud-imaging-portal/client/src/lib/autopilot.ts';
 import sharedCases from '../../fixtures/autopilot-group-tag-cases.json';
 import { countryName, countryOptions } from '../../../src/cloud-imaging-portal/client/src/lib/countries.ts';
 import { resolveSectionTitle } from '../../../src/cloud-imaging-portal/client/src/lib/routeTitles.ts';
@@ -52,6 +52,15 @@ describe('Portal frontend: Autopilot group tag templates', () => {
     expect(groupTagChange({ state: 'GroupTagUpdated', existingDevice: true, previousGroupTag: null, groupTag: 'NEW' })).toBe('(none) \u2192 NEW');
     expect(groupTagChange({ state: 'Imported', existingDevice: false, groupTag: 'NEW' })).toBe('NEW');
     expect(groupTagChange({ state: 'Rejected', groupTag: null })).toBeNull();
+  });
+
+  it('starts a retry from the earlier tag only while approvers can still pick it', () => {
+    const request = { groupTagDefinitionId: 'kiosk' } as AutopilotRequest;
+    const kiosk: GroupTagOption = { definitionId: 'kiosk', name: 'Kiosk', kind: 'Static', value: 'KIOSK', resolvedValue: 'KIOSK' };
+    expect(retryGroupTagId({ request, groupTagOptions: [kiosk] })).toBe('kiosk');
+    expect(retryGroupTagId({ request, groupTagOptions: [] })).toBe('');
+    expect(retryGroupTagId({ request, groupTagOptions: [{ ...kiosk, resolvedValue: null, unavailableReason: 'The device has no location.' }] })).toBe('');
+    expect(retryGroupTagId({ request: { ...request, groupTagDefinitionId: null }, groupTagOptions: [kiosk] })).toBe('');
   });
 });
 

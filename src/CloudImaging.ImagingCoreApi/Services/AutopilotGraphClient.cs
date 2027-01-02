@@ -173,7 +173,8 @@ public class AutopilotGraphClient
     /// <summary>Asks Intune to sync Autopilot devices so a new registration shows up sooner.</summary>
     public virtual async Task SyncAsync(CancellationToken ct)
     {
-        using var response = await SendAsync(HttpMethod.Post, "v1.0/deviceManagement/windowsAutopilotSettings/sync", null, ct);
+        // windowsAutopilotSettings exists only in the beta endpoint; v1.0 has no such resource.
+        using var response = await SendAsync(HttpMethod.Post, "beta/deviceManagement/windowsAutopilotSettings/sync", null, ct);
         await EnsureSuccessAsync(response, "sync Windows Autopilot devices", ct);
     }
 

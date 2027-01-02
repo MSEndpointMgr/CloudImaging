@@ -122,6 +122,18 @@ public sealed class AutopilotGraphClientTests
     }
 
     [Fact]
+    public async Task Sync_PostsToTheBetaEndpoint_WhereTheAutopilotSettingsLive()
+    {
+        var handler = new RecordingHandler(HttpStatusCode.NoContent, string.Empty);
+        var client = new AutopilotGraphClient(new HttpClient(handler) { BaseAddress = new Uri("https://graph.microsoft.com/") }, new StubTokenCredential());
+
+        await client.SyncAsync(CancellationToken.None);
+
+        handler.Method.Should().Be(HttpMethod.Post);
+        handler.Path.Should().Be("/beta/deviceManagement/windowsAutopilotSettings/sync");
+    }
+
+    [Fact]
     public async Task UpdateGroupTag_PostsTheNewTagToTheExistingDevice()
     {
         var handler = new RecordingHandler(HttpStatusCode.NoContent, string.Empty);

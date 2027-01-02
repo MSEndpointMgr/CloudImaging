@@ -82,13 +82,13 @@ public sealed record AutopilotRegistrationRequest
     /// <summary>Group tag the existing Autopilot device had before it was changed; null when it had none.</summary>
     public string? PreviousGroupTag { get; init; }
 
-    /// <summary>UPN of the approver who decided this request.</summary>
+    /// <summary>UPN of the user whose approve, retry or reject decision last acted on this request.</summary>
     public string? DecidedByUpn { get; init; }
 
-    /// <summary>Entra object id of the approver who decided this request.</summary>
+    /// <summary>Entra object id of <see cref="DecidedByUpn"/>.</summary>
     public string? DecidedByObjectId { get; init; }
 
-    /// <summary>When the request was decided.</summary>
+    /// <summary>When the latest decision was made.</summary>
     public DateTimeOffset? DecidedAt { get; init; }
 
     /// <summary>Reason the approver rejected the request, if rejected.</summary>

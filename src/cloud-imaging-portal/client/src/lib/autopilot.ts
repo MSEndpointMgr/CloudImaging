@@ -114,6 +114,15 @@ export function preProvisioningLabel(ready: boolean | null | undefined): string 
   return 'Unknown';
 }
 
+/**
+ * The group tag a retry starts from: the one chosen before, while approvers can still pick it for
+ * this device. A deleted or unresolvable tag would only be refused by Imaging Core.
+ */
+export function retryGroupTagId(detail: Pick<AutopilotDetail, 'request' | 'groupTagOptions'>): string {
+  const previous = detail.request.groupTagDefinitionId;
+  return previous && detail.groupTagOptions.some((o) => o.definitionId === previous && o.resolvedValue) ? previous : '';
+}
+
 export const TEMPLATE_TOKENS = [
   { token: '{LocationName}', label: 'Location name' },
   { token: '{Region}', label: 'Region' },

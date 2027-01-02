@@ -444,6 +444,25 @@ public sealed class AutopilotRegistrationLifecycleTests
     }
 
     [Fact]
+    public async Task Retry_RecordsTheUserWhoRetried_AsTheDecision()
+    {
+        var id = await ImportingRequestAsync();
+        _graph.Setup(g => g.GetImportStatusAsync("import-1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AutopilotImportStatus("error", "808", "ZtdDeviceAssignedToOtherTenant"));
+        await _service.ProcessAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromHours(3));
+        ImportReturns("import-2");
+
+        var retry = await _service.RetryAsync(id, new AutopilotDecision { DecidedByUpn = "second@contoso.com", DecidedByObjectId = "oid-2" }, CancellationToken.None);
+
+        retry.Outcome.Should().Be(AutopilotOutcome.Ok, retry.Error);
+        var stored = await StoredAsync(id);
+        stored.DecidedByUpn.Should().Be("second@contoso.com");
+        stored.DecidedByObjectId.Should().Be("oid-2");
+        stored.DecidedAt.Should().Be(_time.GetUtcNow());
+    }
+
+    [Fact]
     public async Task Process_RecordsAnIntuneError_AsARetryableFailure()
     {
         var id = await ImportingRequestAsync();
