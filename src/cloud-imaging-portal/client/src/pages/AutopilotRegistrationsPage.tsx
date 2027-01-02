@@ -6,7 +6,7 @@ import { apiFetch, apiFetchWithRetry, extractErrorDetail } from '../lib/apiClien
 import { formatDateTime } from '../lib/utils.ts';
 import { countryName } from '../lib/countries.ts';
 import {
-  groupTagChange, preProvisioningLabel, stateLabel, stateVariant,
+  groupTagChange, preProvisioningLabel, retryGroupTagId, stateLabel, stateVariant,
   type AutopilotDetail, type AutopilotRequest, type AutopilotState,
 } from '../lib/autopilot.ts';
 import { useAuth } from '../context/authContext.tsx';
@@ -24,7 +24,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { ConfirmImpactDialog, type ConfirmImpactCopy } from '../components/ConfirmImpactDialog.tsx';
 
 const IDLE_POLL_MS = 30_000;
-const IMPORTING_POLL_MS = 5_000;
+export const IMPORTING_POLL_MS = 5_000;
 const MAX_BACKOFF_MS = 300_000;
 
 function deviceLabel(r: AutopilotRequest): string {
@@ -207,20 +207,33 @@ function ReviewDialog({ requestId, canDecide, onClose, onDecided }: {
 
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // While Intune imports, keep reading the request so its outcome, or Retry when it fails, appears here.
+    const load = async (initial: boolean): Promise<void> => {
+      let keepReading = !initial;
       try {
         const res = await apiFetchWithRetry(`/api/autopilot/registrations/${requestId}`, { credentials: 'include' });
         if (cancelled) return;
-        if (!res.ok) { setError(await extractErrorDetail(res, 'Could not load the request.')); return; }
-        const loaded = await res.json() as AutopilotDetail;
-        setDetail(loaded);
-        // A retry starts from the tag chosen at approval, so fixing it is a deliberate change.
-        if (loaded.request.state === 'ImportFailed') setTagId(loaded.request.groupTagDefinitionId ?? '');
+        if (res.ok) {
+          const loaded = await res.json() as AutopilotDetail;
+          if (cancelled) return;
+          setDetail(loaded);
+          keepReading = loaded.request.state === 'Importing';
+          // A retry starts from the tag chosen at approval, so fixing it is a deliberate change.
+          if (loaded.request.state === 'ImportFailed') setTagId(retryGroupTagId(loaded));
+        } else if (initial) {
+          setError(await extractErrorDetail(res, 'Could not load the request.'));
+        }
       } catch {
-        if (!cancelled) setError('Could not reach the server.');
+        if (initial && !cancelled) setError('Could not reach the server.');
       }
-    })();
-    return () => { cancelled = true; };
+      if (keepReading && !cancelled) timer = setTimeout(() => void load(false), IMPORTING_POLL_MS);
+    };
+    void load(true);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   }, [requestId]);
 
   useEffect(() => {

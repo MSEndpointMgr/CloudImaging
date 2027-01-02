@@ -351,7 +351,7 @@ public sealed partial class AutopilotRegistrationService
         return await StartAsync(claimed, etag.Value, config, ct);
     }
 
-    /// <summary>Retries a previously failed import or group tag change, with the group tag the approver picks now.</summary>
+    /// <summary>Retries a previously failed import or group tag change, with the group tag the approver picks now, recorded as their decision.</summary>
     public async Task<AutopilotResult<AutopilotRegistrationRequest>> RetryAsync(Guid requestId, AutopilotDecision decision, CancellationToken ct)
     {
         var found = await _requests.GetAsync(requestId, ct);
@@ -373,11 +373,16 @@ public sealed partial class AutopilotRegistrationService
         }
 
         var now = _time.GetUtcNow();
+
+        // The retry applies the group tag picked now, so whoever retries is the one the history must name.
         var claimed = entry.Request with
         {
             State = AutopilotRegistrationState.Importing,
             GroupTag = groupTag,
             GroupTagDefinitionId = decision.GroupTagDefinitionId,
+            DecidedByUpn = decision.DecidedByUpn,
+            DecidedByObjectId = decision.DecidedByObjectId,
+            DecidedAt = now,
             UpdatedAt = now,
             ImportStartedAt = now,
             ImportAttempts = entry.Request.ImportAttempts + 1,

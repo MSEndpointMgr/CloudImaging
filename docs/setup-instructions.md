@@ -955,7 +955,8 @@ only the device's group tag, and the history shows the old and new tag as **Grou
 Without group tags there is nothing to change, and the request closes as **Already registered**.
 
 If an import fails, **Retry import** lets the approver pick the group tag again, so a wrong tag can
-be fixed without a new submission.
+be fixed without a new submission. A device still on the registration screen follows the retried
+import and shows its result.
 
 The location also reaches devices booted from an ISO: choose it on **Prepare USB Storage Device**
 before **Generate ISO File**. Boot media signs the location with its certificate. Media that has not
@@ -964,8 +965,10 @@ the stick updates.
 
 Handled requests (imported, already registered, group tag updated, rejected or expired) leave the
 approval queue straight away. **Reports** > **Autopilot Registration History** lists them with the
-approver, group tag and outcome, and exports them to CSV. Approvers open it from the Autopilot page
-with **Handled requests**. Requests are deleted once they are older than the retention period.
+approver, group tag and outcome, and exports them to CSV. The approver is whoever made the last
+decision: after a retry, the user who retried, since their group tag is the one applied. Approvers
+open the report from the Autopilot page with **Handled requests**. Requests are deleted once they
+are older than the retention period.
 The group tag list records who last changed each tag.
 
 ---

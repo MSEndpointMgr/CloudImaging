@@ -45,7 +45,7 @@ public enum AutopilotFlowStage
     /// <summary>Polling for the approver's decision.</summary>
     Waiting,
 
-    /// <summary>Reached a terminal state: imported, rejected, expired, or already registered.</summary>
+    /// <summary>Reached an outcome: imported, rejected, expired, already registered, or a failed import an approver can still retry.</summary>
     Finished,
 
     /// <summary>Capture or submission failed before reaching the service.</summary>
@@ -251,7 +251,7 @@ public sealed partial class AutopilotRegistrationViewModel : INotifyPropertyChan
             AutopilotRegistrationState.GroupTagUpdated => "This device was already a Windows Autopilot device. Only its group tag was changed.",
             AutopilotRegistrationState.Rejected => "The approver did not import this device.",
             AutopilotRegistrationState.Expired => "Nobody decided in time. Submit the device again to create a new request.",
-            AutopilotRegistrationState.ImportFailed => "An approver can retry the import from the portal.",
+            AutopilotRegistrationState.ImportFailed => "An approver can retry the import from the portal. This screen shows the result if they do.",
             _ => string.Empty,
         },
     };
@@ -371,7 +371,9 @@ public sealed partial class AutopilotRegistrationViewModel : INotifyPropertyChan
                 OnPropertyChanged(nameof(Title));
                 OnPropertyChanged(nameof(Subtitle));
 
-                if (AutopilotRegistrationRequest.IsTerminal(status.State) || status.State == AutopilotRegistrationState.ImportFailed)
+                // An approver can still retry a failed import, so the failure is shown but the checks go on.
+                var importFailed = status.State == AutopilotRegistrationState.ImportFailed;
+                if (AutopilotRegistrationRequest.IsTerminal(status.State) || importFailed)
                 {
                     Detail = status.State switch
                     {
@@ -382,7 +384,14 @@ public sealed partial class AutopilotRegistrationViewModel : INotifyPropertyChan
                     Stage = AutopilotFlowStage.Finished;
                     OnPropertyChanged(nameof(IsPositiveOutcome));
                     OnPropertyChanged(nameof(IsNegativeOutcome));
-                    return;
+                    if (!importFailed)
+                        return;
+                }
+                else if (Stage == AutopilotFlowStage.Finished)
+                {
+                    // The approver retried the failed import; follow it like the first wait.
+                    Detail = null;
+                    Stage = AutopilotFlowStage.Waiting;
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
