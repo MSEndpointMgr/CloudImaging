@@ -14,12 +14,14 @@
         </Grid.RowDefinitions>
 
         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Width="460">
-            <TextBlock Text="Getting ready"
+            <!-- Both lines follow a boot image update while one runs (StartupViewModel.Heading and Lead). -->
+            <TextBlock Text="{Binding Heading}"
                        Style="{StaticResource SubtitleTextBlockStyle}"
                        HorizontalAlignment="Center" />
-            <TextBlock Text="Loading components and available operations"
+            <TextBlock Text="{Binding Lead}"
                        Style="{StaticResource BodyTextBlockStyle}"
                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                       TextWrapping="Wrap" TextAlignment="Center"
                        HorizontalAlignment="Center" Margin="0,8,0,0" />
 
             <Border Margin="0,24,0,0" Padding="20,8" CornerRadius="8"
@@ -77,35 +79,79 @@
                 </ItemsControl>
             </Border>
 
-            <!-- Hidden rather than collapsed, so the checks never move when it appears. -->
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,12,0,0">
-                <StackPanel.Style>
-                    <Style TargetType="StackPanel">
-                        <Setter Property="Visibility" Value="Hidden" />
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding IsTryingWifi}" Value="True">
-                                <Setter Property="Visibility" Value="Visible" />
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </StackPanel.Style>
-                <ui:SymbolIcon Symbol="PlugConnected24" FontSize="16" VerticalAlignment="Center"
+            <!-- The line under the checks. Hidden rather than collapsed, so the checks never move when a hint appears. -->
+            <Grid Margin="0,12,0,0">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                    <StackPanel.Style>
+                        <Style TargetType="StackPanel">
+                            <Setter Property="Visibility" Value="Hidden" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsTryingWifi}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </StackPanel.Style>
+                    <ui:SymbolIcon Symbol="PlugConnected24" FontSize="16" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                    <TextBlock Text="Plug in Ethernet at any time. It is used as soon as it has an address."
+                               Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" Margin="8,0,0,0"
                                Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
-                <TextBlock Text="Plug in Ethernet at any time. It is used as soon as it has an address."
-                           Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" Margin="8,0,0,0"
-                           Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
-            </StackPanel>
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                    <StackPanel.Style>
+                        <Style TargetType="StackPanel">
+                            <Setter Property="Visibility" Value="Hidden" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsUpdating}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </StackPanel.Style>
+                    <ui:SymbolIcon Symbol="Warning24" FontSize="16" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource SystemFillColorCautionBrush}" />
+                    <TextBlock Text="Keep the USB drive plugged in and the device on until the update finishes."
+                               Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" Margin="8,0,0,0"
+                               Foreground="{DynamicResource SystemFillColorCautionBrush}" />
+                </StackPanel>
+
+                <!-- The countdown of Imaging Complete (ResultsView): drains from 100% to 0% over 10 seconds,
+                     then the device restarts from the USB drive. Mode=OneWay: ProgressBar.Value binds TwoWay
+                     by default, and RestartCountdownPercent is read-only. -->
+                <StackPanel Visibility="{Binding RestartRequired, Converter={StaticResource BoolToVisibility}}">
+                    <ProgressBar Value="{Binding RestartCountdownPercent, Mode=OneWay}"
+                                 Minimum="0" Maximum="100" Height="6" />
+                    <TextBlock Text="{Binding RestartCountdownSecondsRemaining, StringFormat='Restarting in {0}s…'}"
+                               Style="{StaticResource CaptionTextBlockStyle}"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               HorizontalAlignment="Center" Margin="0,8,0,0" />
+                </StackPanel>
+            </Grid>
         </StackPanel>
 
-        <!-- No actions while checking; View Log is there for a check that hangs. Restart now ends a boot image update. -->
+        <!-- No actions while checking; View Log is there for a check that hangs. An update that failed waits for Try again or Continue. -->
         <HeaderedContentControl Grid.Row="1" Style="{StaticResource ClientFooterStyle}">
             <HeaderedContentControl.Content>
-                <ui:Button Content="Restart now"
-                           Appearance="Primary"
-                           Style="{StaticResource FooterActionButtonStyle}"
-                           Icon="{ui:SymbolIcon ArrowClockwise24}"
-                           Command="{Binding RestartCommand}"
-                           Visibility="{Binding RestartRequired, Converter={StaticResource BoolToVisibility}}" />
+                <StackPanel Orientation="Horizontal"
+                            Visibility="{Binding HasUpdateProblem, Converter={StaticResource BoolToVisibility}}">
+                    <ui:Button Content="Try again"
+                               Appearance="Secondary"
+                               Style="{StaticResource FooterActionButtonStyle}"
+                               Icon="{ui:SymbolIcon ArrowClockwise24}"
+                               Command="{Binding TryAgainCommand}"
+                               Visibility="{Binding CanTryAgain, Converter={StaticResource BoolToVisibility}}" />
+                    <ui:Button Appearance="Primary"
+                               Style="{StaticResource FooterActionButtonStyle}"
+                               AutomationProperties.Name="Continue"
+                               Command="{Binding ContinueCommand}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="Continue" VerticalAlignment="Center" />
+                            <ui:SymbolIcon Symbol="ArrowRight24" FontSize="16" Margin="8,0,0,0" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </ui:Button>
+                </StackPanel>
             </HeaderedContentControl.Content>
         </HeaderedContentControl>
     </Grid>

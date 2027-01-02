@@ -37,20 +37,30 @@ public sealed class DeviceGatewayApiClientLatestBootImageTests
         result.SasTokenUrl.Should().Be("https://sas.example.com/x");
     }
 
-    [Theory]
-    [InlineData(HttpStatusCode.NotFound)]
-    [InlineData(HttpStatusCode.Unauthorized)]
-    [InlineData(HttpStatusCode.ServiceUnavailable)]
-    [InlineData(HttpStatusCode.InternalServerError)]
-    public async Task GetLatestBootImageAsync_ReturnsNull_OnNonSuccessResponse(HttpStatusCode statusCode)
+    [Fact]
+    public async Task GetLatestBootImageAsync_ReturnsNull_WhenNothingIsPublishedForTheMedia()
     {
-        // Never throws: the self-update check treats any failure as "nothing to update", so startup is not blocked.
-        var handler = new FakeHttpMessageHandler(_ => new HttpResponseMessage(statusCode));
+        var handler = new FakeHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
 
         var result = await Client(handler).GetLatestBootImageAsync();
 
-        result.Should().BeNull();
+        result.Should().BeNull("404 is an answer: no boot image is published for this architecture and base");
         handler.Requests.Should().ContainSingle("there is no unsigned check to fall back to");
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    public async Task GetLatestBootImageAsync_Throws_WhenTheCheckFails(HttpStatusCode statusCode)
+    {
+        // Reported on Getting ready as a check that failed, not as no update; the self-update check catches it.
+        var handler = new FakeHttpMessageHandler(_ => new HttpResponseMessage(statusCode));
+
+        var act = () => Client(handler).GetLatestBootImageAsync();
+
+        (await act.Should().ThrowAsync<DeviceGatewayApiException>()).Which.StatusCode.Should().Be(statusCode);
     }
 
     [Fact]

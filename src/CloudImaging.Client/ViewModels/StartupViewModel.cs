@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
+using System.Windows.Threading;
 using CloudImaging.Client.Logging;
 using CloudImaging.Client.Services;
 using Microsoft.Extensions.Logging;
@@ -140,7 +141,7 @@ public sealed class StartupCheckRow : INotifyPropertyChanged
 /// <param name="AutopilotAvailability">The portal's Autopilot setting; null when this boot image cannot register.</param>
 /// <param name="WifiSupported">True on a Windows RE boot image, which can join Wi-Fi.</param>
 /// <param name="WifiJoin">How joining the managed Wi-Fi networks ended; null when it was not needed or not possible.</param>
-/// <param name="RestartRequired">True once a newer boot image was written to the media: startup stops and asks for a restart.</param>
+/// <param name="RestartRequired">True once a newer boot image was written to the media: startup stops and restarts from the USB drive.</param>
 /// <param name="AdaptersWithoutDriver">Network devices Windows found without a driver, looked for only when there is no network.</param>
 /// <param name="Rechecked">True once Check again has run the network checks on Operation Selection.</param>
 public sealed record StartupReadiness(int? LocalDiskCount, GatewayReachability Gateway, AutopilotAvailabilityState? AutopilotAvailability, bool WifiSupported = false, ManagedWifiJoinResult? WifiJoin = null, bool RestartRequired = false, IReadOnlyList<string>? AdaptersWithoutDriver = null, bool Rechecked = false)
@@ -156,7 +157,8 @@ public sealed record StartupReadiness(int? LocalDiskCount, GatewayReachability G
 /// Drives the Getting ready screen: checks the prerequisites every operation depends on (a local
 /// disk to image, a network connection, the Device Gateway API) so Operation Selection opens
 /// already knowing what this device can do. A newer boot image for the media is written before
-/// that, and then the screen stops and asks for a restart.
+/// that; the screen then counts down and restarts the device from the USB drive. An update that
+/// fails waits on screen until the technician tries again or continues without it.
 /// </summary>
 public sealed partial class StartupViewModel : INotifyPropertyChanged
 {
@@ -166,6 +168,9 @@ public sealed partial class StartupViewModel : INotifyPropertyChanged
 
     // Check again follows a cable being plugged in: long enough for DHCP, short enough to feel like a button.
     private static readonly TimeSpan RecheckNetworkWait = TimeSpan.FromSeconds(10);
+
+    // The same countdown as Imaging Complete (ResultsViewModel).
+    private const int RestartCountdownDurationSeconds = 10;
 
     private readonly Func<CancellationToken, Task<GatewayProbeResult>> _probeGateway;
     private readonly bool _autopilotToolingPresent;
@@ -178,11 +183,29 @@ public sealed partial class StartupViewModel : INotifyPropertyChanged
     private readonly bool _wifiSupported;
     private readonly Func<CancellationToken, Task<BootImageUpdateCheck>>? _checkBootImageUpdate;
     private readonly Func<Action<BootImageUpdateProgress>, CancellationToken, Task<BootImageApplyResult>>? _applyBootImageUpdate;
+    private readonly Action? _restartDevice;
+    private readonly Func<bool>? _holdRestart;
     private readonly ILogger _logger;
     private ManagedWifiJoinResult? _wifiJoin;
     private IReadOnlyList<string> _adaptersWithoutDriver = [];
-    private string? _updatedVersion;
+    private UpdateStage _updateStage;
+    private string? _currentVersion;
+    private string? _nextVersion;
+    private BootImageApplyResult? _updateProblem;
+    private TaskCompletionSource<bool>? _updateChoice;
+    private DispatcherTimer? _restartTimer;
+    private int _restartCountdownSecondsRemaining = RestartCountdownDurationSeconds;
     private bool _isTryingWifi;
+
+    /// <summary>Where a boot image update stands, which the heading, the line under the checks and the footer follow.</summary>
+    private enum UpdateStage
+    {
+        None,
+        Updating,
+        Updated,
+        NotUpdated,
+        MediaWithoutBootImage,
+    }
 
     /// <param name="probeGateway">Asks the Device Gateway whether it can be used; normally <see cref="DeviceGatewayApiClient.ProbeAsync"/>.</param>
     /// <param name="autopilotToolingPresent">Whether this boot image can register devices with Autopilot.</param>
@@ -193,10 +216,11 @@ public sealed partial class StartupViewModel : INotifyPropertyChanged
     /// <param name="managedWifi">Joins the portal's Wi-Fi networks when Ethernet has no address; null on a Windows PE image.</param>
     /// <param name="wifiSupported">True on a Windows RE boot image.</param>
     /// <param name="checkBootImageUpdate">Checks for a newer boot image once the service is reachable; null hides the row.</param>
-    /// <param name="applyBootImageUpdate">Writes the newer image the check found to the media.</param>
-    /// <param name="restartDevice">Restart now, offered once the media holds a newer boot image.</param>
+    /// <param name="applyBootImageUpdate">Writes the newer image the check found to the media; called again by Try again.</param>
+    /// <param name="restartDevice">Restarts the device once the countdown after an update ends.</param>
     /// <param name="findEthernetAdapter">Test seam; defaults to the first wired adapter with a routable address, or none when <paramref name="findNetworkAdapter"/> is faked.</param>
     /// <param name="findAdaptersWithoutDriver">Test seam; defaults to network devices Windows found without a driver, or none when <paramref name="findNetworkAdapter"/> is faked.</param>
+    /// <param name="holdRestart">True while a window covers the countdown, which then starts over.</param>
     public StartupViewModel(
         Func<CancellationToken, Task<GatewayProbeResult>> probeGateway,
         bool autopilotToolingPresent,
@@ -210,7 +234,8 @@ public sealed partial class StartupViewModel : INotifyPropertyChanged
         Func<Action<BootImageUpdateProgress>, CancellationToken, Task<BootImageApplyResult>>? applyBootImageUpdate = null,
         Action? restartDevice = null,
         Func<string?>? findEthernetAdapter = null,
-        Func<IReadOnlyList<string>>? findAdaptersWithoutDriver = null)
+        Func<IReadOnlyList<string>>? findAdaptersWithoutDriver = null,
+        Func<bool>? holdRestart = null)
     {
         _probeGateway = probeGateway;
         _autopilotToolingPresent = autopilotToolingPresent;
@@ -225,8 +250,11 @@ public sealed partial class StartupViewModel : INotifyPropertyChanged
         _wifiSupported = wifiSupported;
         _checkBootImageUpdate = checkBootImageUpdate;
         _applyBootImageUpdate = applyBootImageUpdate;
+        _restartDevice = restartDevice;
+        _holdRestart = holdRestart;
         _logger = logger ?? NullLogger<StartupViewModel>.Instance;
-        RestartCommand = new RelayCommand(_ => restartDevice?.Invoke());
+        TryAgainCommand = new RelayCommand(_ => _updateChoice?.TrySetResult(true));
+        ContinueCommand = new RelayCommand(_ => _updateChoice?.TrySetResult(false));
         Checks = new ReadOnlyCollection<StartupCheckRow>(checkBootImageUpdate is null
             ? [DiskCheck, NetworkCheck, ServiceCheck]
             : [DiskCheck, NetworkCheck, ServiceCheck, UpdateCheck]);
@@ -235,11 +263,65 @@ public sealed partial class StartupViewModel : INotifyPropertyChanged
     /// <summary>The rows shown on the Getting ready screen, in display order.</summary>
     public IReadOnlyList<StartupCheckRow> Checks { get; }
 
-    /// <summary>True once the media holds a newer boot image; startup stops here.</summary>
-    public bool RestartRequired => _updatedVersion is not null;
+    /// <summary>The screen's title; it follows a boot image update while one runs.</summary>
+    public string Heading => _updateStage switch
+    {
+        UpdateStage.Updating => "Updating the boot image",
+        UpdateStage.Updated => "Boot image updated",
+        UpdateStage.NotUpdated => "The boot image was not updated",
+        UpdateStage.MediaWithoutBootImage => "This USB drive no longer starts",
+        _ => "Getting ready",
+    };
 
-    /// <summary>Restarts the device.</summary>
-    public ICommand RestartCommand { get; }
+    /// <summary>The line under the title.</summary>
+    public string Lead => _updateStage switch
+    {
+        UpdateStage.Updating when _updateProblem == BootImageApplyResult.MediaWithoutBootImage || string.IsNullOrEmpty(_currentVersion) => $"Writing {_nextVersion} to this USB drive",
+        UpdateStage.Updating => $"From {_currentVersion} to {_nextVersion} on this USB drive",
+        UpdateStage.Updated => $"This USB drive now has {_nextVersion}",
+        UpdateStage.NotUpdated when _updateProblem == BootImageApplyResult.NoRoom => $"{KeepsCurrentImage}. Prepare it again in Media Builder to make room for updates.",
+        UpdateStage.NotUpdated when _updateProblem == BootImageApplyResult.WriteProtected => $"{KeepsCurrentImage}. Turn off its write protection and try again, or continue.",
+        UpdateStage.NotUpdated => KeepsCurrentImage,
+        UpdateStage.MediaWithoutBootImage => "Try again, or prepare it again in Media Builder before you restart. This device can still be imaged now.",
+        _ => "Loading components and available operations",
+    };
+
+    private string KeepsCurrentImage => string.IsNullOrEmpty(_currentVersion)
+        ? "This USB drive keeps its boot image and still starts"
+        : $"This USB drive keeps {_currentVersion} and still starts";
+
+    /// <summary>True while a newer boot image is downloaded, verified or written; the screen then asks to keep the drive plugged in.</summary>
+    public bool IsUpdating => _updateStage == UpdateStage.Updating;
+
+    /// <summary>True while an update that failed waits for Try again or Continue.</summary>
+    public bool HasUpdateProblem => _updateStage is UpdateStage.NotUpdated or UpdateStage.MediaWithoutBootImage;
+
+    /// <summary>False when a second try cannot help: the drive has no room until it is prepared again.</summary>
+    public bool CanTryAgain => HasUpdateProblem && _updateProblem != BootImageApplyResult.NoRoom;
+
+    /// <summary>True once the media holds a newer boot image; startup stops here and counts down to a restart.</summary>
+    public bool RestartRequired => _updateStage == UpdateStage.Updated;
+
+    /// <summary>Runs the update again after it failed.</summary>
+    public ICommand TryAgainCommand { get; }
+
+    /// <summary>Carries on to Operation Selection without the update.</summary>
+    public ICommand ContinueCommand { get; }
+
+    /// <summary>Seconds left before the device restarts from the updated USB drive.</summary>
+    public int RestartCountdownSecondsRemaining
+    {
+        get => _restartCountdownSecondsRemaining;
+        private set
+        {
+            _restartCountdownSecondsRemaining = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(RestartCountdownPercent));
+        }
+    }
+
+    /// <summary>The countdown as a percentage that drains from 100 to 0, for a determinate ProgressBar.</summary>
+    public double RestartCountdownPercent => RestartCountdownSecondsRemaining * 100.0 / RestartCountdownDurationSeconds;
 
     /// <summary>True while saved Wi-Fi networks are being tried; the screen then says Ethernet can still be plugged in.</summary>
     public bool IsTryingWifi
@@ -288,8 +370,8 @@ public sealed partial class StartupViewModel : INotifyPropertyChanged
 
     /// <summary>
     /// Only runs once the service answered, so an offline device never waits on it. A newer image
-    /// holds startup until it is on the media. Startup carries on after any failure; the row only
-    /// shows one when the old image had to be removed and the new one could not be written.
+    /// holds startup until it is on the media. An update that fails holds it too, until the
+    /// technician tries again or continues; a check that fails lets startup carry on.
     /// </summary>
     private async Task CheckBootImageUpdateAsync(GatewayReachability gateway, CancellationToken ct)
     {
@@ -320,7 +402,7 @@ public sealed partial class StartupViewModel : INotifyPropertyChanged
 
         if (result.Status == BootImageUpdateStatus.UpdateAvailable && _applyBootImageUpdate is not null)
         {
-            await ApplyBootImageUpdateAsync(result.Version ?? "");
+            await UpdateBootImageAsync(result.CurrentVersion, result.Version ?? "");
             return;
         }
 
@@ -334,45 +416,120 @@ public sealed partial class StartupViewModel : INotifyPropertyChanged
         UpdateCheck.Complete(state, detail);
     }
 
-    private async Task ApplyBootImageUpdateAsync(string version)
+    /// <summary>
+    /// Writes the newer image to the media. A failure waits on screen, so it cannot flash by before
+    /// Operation Selection opens: Try again runs the update again, Continue goes on without it.
+    /// </summary>
+    private async Task UpdateBootImageAsync(string? currentVersion, string nextVersion)
     {
-        UpdateCheck.ReportProgress($"Downloading {version}…", 0);
-        BootImageApplyResult result;
-        try
+        _currentVersion = currentVersion;
+        _nextVersion = nextVersion;
+        while (true)
         {
-            // Not tied to the startup time limit: a boot image takes minutes, and a stalled download times out on its own.
-            result = await _applyBootImageUpdate!(p => UpdateCheck.ReportProgress(DescribeProgress(version, p), p.Percent), CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-            LogUpdateCheckFailed(_logger, LoggedFailure.Reason(ex), LoggedFailure.StackTrace(ex));
-            result = BootImageApplyResult.Kept;
-        }
+            SetUpdateStage(UpdateStage.Updating);
+            UpdateCheck.ReportProgress("Downloading…", 0);
+            BootImageApplyResult result;
+            try
+            {
+                // Not tied to the startup time limit: a boot image takes minutes, and a stalled download times out on its own.
+                result = await _applyBootImageUpdate!(p => UpdateCheck.ReportProgress(DescribeProgress(p), p.Percent), CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                LogUpdateCheckFailed(_logger, LoggedFailure.Reason(ex), LoggedFailure.StackTrace(ex));
+                result = BootImageApplyResult.Kept;
+            }
 
-        if (result == BootImageApplyResult.MediaWithoutBootImage)
-        {
-            UpdateCheck.Complete(StartupCheckState.Failed, "Could not write the new boot image. Prepare the USB drive again before restarting.");
-            return;
-        }
+            if (result == BootImageApplyResult.Applied)
+            {
+                UpdateCheck.Complete(StartupCheckState.Passed, $"Updated to {nextVersion}.");
+                SetUpdateStage(UpdateStage.Updated);
+                return;
+            }
 
-        if (result != BootImageApplyResult.Applied)
-        {
-            UpdateCheck.Complete(StartupCheckState.Skipped, "Could not update. The current boot image is kept.");
-            return;
-        }
+            _updateProblem = result;
+            var withoutBootImage = result == BootImageApplyResult.MediaWithoutBootImage;
+            UpdateCheck.Complete(withoutBootImage ? StartupCheckState.Failed : StartupCheckState.Warning, result switch
+            {
+                BootImageApplyResult.MediaWithoutBootImage => $"Could not write {nextVersion} to the USB drive.",
+                BootImageApplyResult.NoRoom => $"No room for {nextVersion} on the USB drive.",
+                BootImageApplyResult.WriteProtected => "The USB drive is write-protected.",
+                _ => $"Could not update to {nextVersion}.",
+            });
 
-        UpdateCheck.Complete(StartupCheckState.Passed, $"Updated to {version}. Restart the device to start from it.", badge: "Restart required");
-        _updatedVersion = version;
+            // Created before the buttons appear, so a click can never miss it.
+            var choice = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _updateChoice = choice;
+            SetUpdateStage(withoutBootImage ? UpdateStage.MediaWithoutBootImage : UpdateStage.NotUpdated);
+            var tryAgain = await choice.Task;
+            _updateChoice = null;
+            LogUpdateProblemChoice(_logger, nextVersion, tryAgain ? "Try again" : "Continue");
+            if (!tryAgain)
+            {
+                return;
+            }
+        }
+    }
+
+    private void SetUpdateStage(UpdateStage stage)
+    {
+        _updateStage = stage;
+        OnPropertyChanged(nameof(Heading));
+        OnPropertyChanged(nameof(Lead));
+        OnPropertyChanged(nameof(IsUpdating));
+        OnPropertyChanged(nameof(HasUpdateProblem));
+        OnPropertyChanged(nameof(CanTryAgain));
         OnPropertyChanged(nameof(RestartRequired));
     }
 
-    internal static string DescribeProgress(string version, BootImageUpdateProgress progress) => progress.Phase switch
+    internal static string DescribeProgress(BootImageUpdateProgress progress) => progress.Phase switch
     {
-        BootImageUpdatePhase.Verifying => $"Verifying {version}…",
-        BootImageUpdatePhase.Applying => $"Writing {version} to the USB drive…",
-        _ when progress.BytesTotal is { } total => string.Create(CultureInfo.InvariantCulture, $"Downloading {version}: {progress.BytesDone / 1_000_000:N0} of {total / 1_000_000:N0} MB"),
-        _ => string.Create(CultureInfo.InvariantCulture, $"Downloading {version}: {progress.BytesDone / 1_000_000:N0} MB"),
+        BootImageUpdatePhase.Verifying => "Verifying the download…",
+        BootImageUpdatePhase.Applying => "Writing to the USB drive…",
+        _ when progress.BytesTotal is { } total => string.Create(CultureInfo.InvariantCulture, $"Downloading: {progress.BytesDone / 1_000_000:N0} of {total / 1_000_000:N0} MB"),
+        _ => string.Create(CultureInfo.InvariantCulture, $"Downloading: {progress.BytesDone / 1_000_000:N0} MB"),
     };
+
+    /// <summary>
+    /// Starts counting down once the media holds the new image, after anything that must reach the
+    /// drive before the restart; at zero the device restarts. Does nothing without an update.
+    /// </summary>
+    public void StartRestartCountdown()
+    {
+        if (!RestartRequired || _restartDevice is null || _restartTimer is not null)
+        {
+            return;
+        }
+
+        _restartTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _restartTimer.Tick += (_, _) => TickRestartCountdown();
+        _restartTimer.Start();
+    }
+
+    /// <summary>One second of the restart countdown.</summary>
+    internal void TickRestartCountdown()
+    {
+        if (RestartCountdownSecondsRemaining == 0)
+        {
+            return;
+        }
+
+        // A window over this screen (the log viewer) hides the countdown, so it starts over once that window closes.
+        if (_holdRestart?.Invoke() == true)
+        {
+            RestartCountdownSecondsRemaining = RestartCountdownDurationSeconds;
+            return;
+        }
+
+        RestartCountdownSecondsRemaining--;
+        if (RestartCountdownSecondsRemaining > 0)
+        {
+            return;
+        }
+
+        _restartTimer?.Stop();
+        _restartDevice?.Invoke();
+    }
 
     private async Task<int?> CheckLocalDisksAsync()
     {
@@ -684,6 +841,9 @@ public sealed partial class StartupViewModel : INotifyPropertyChanged
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Startup could not check for a boot image update: {Reason}")]
     private static partial void LogUpdateCheckFailed(ILogger logger, string reason, Exception? ex);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Boot image update to {Version} did not complete; {Choice} was selected.")]
+    private static partial void LogUpdateProblemChoice(ILogger logger, string version, string choice);
 
     /// <inheritdoc/>
     public event PropertyChangedEventHandler? PropertyChanged;

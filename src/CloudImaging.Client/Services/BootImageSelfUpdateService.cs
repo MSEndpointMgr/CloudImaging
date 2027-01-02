@@ -1,6 +1,7 @@
 using System.IO;
 using System.Management;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using CloudImaging.Client.Logging;
 using CloudImaging.Contracts.Models;
@@ -30,7 +31,8 @@ public enum BootImageUpdateStatus
 /// <summary>Outcome of <see cref="BootImageSelfUpdateService.CheckAsync"/>.</summary>
 /// <param name="Status">How the check ended.</param>
 /// <param name="Version">The current version, or the newer one on offer.</param>
-public sealed record BootImageUpdateCheck(BootImageUpdateStatus Status, string? Version = null);
+/// <param name="CurrentVersion">The version on the media, when a newer one is on offer.</param>
+public sealed record BootImageUpdateCheck(BootImageUpdateStatus Status, string? Version = null, string? CurrentVersion = null);
 
 /// <summary>Which part of writing a new boot image to the media is running.</summary>
 public enum BootImageUpdatePhase
@@ -54,8 +56,14 @@ public enum BootImageApplyResult
     /// <summary>Nothing was replaced; the media keeps its current boot image.</summary>
     Kept,
 
-    /// <summary>The current boot.wim was removed to make room and the new one could not be written, so the media does not start.</summary>
+    /// <summary>The media has no boot.wim: the current one was removed to make room and the new one could not be written, so the media does not start.</summary>
     MediaWithoutBootImage,
+
+    /// <summary>Nothing was replaced: the media has no room for the new image, so it only updates once it is prepared again.</summary>
+    NoRoom,
+
+    /// <summary>Nothing was replaced: the media is write-protected.</summary>
+    WriteProtected,
 }
 
 /// <summary>Progress of <see cref="BootImageSelfUpdateService.ApplyAsync"/>.</summary>
@@ -75,8 +83,8 @@ public sealed record BootImageUpdateProgress(BootImageUpdatePhase Phase, int? Pe
 /// is running. The new image takes effect the next time the device boots from this USB stick.
 ///
 /// <see cref="CheckAsync"/> and <see cref="ApplyAsync"/> never throw: every failure (no BOOT
-/// volume, no manifest, network error, hash mismatch, disk write error) is logged and the media
-/// keeps its current boot image.
+/// volume, no manifest, network error, hash mismatch, disk write error) is logged and reported in
+/// the result. The media keeps its current boot image unless it had to be removed to make room.
 /// </summary>
 public sealed partial class BootImageSelfUpdateService
 {
@@ -90,6 +98,11 @@ public sealed partial class BootImageSelfUpdateService
     // FAT32 allocates whole clusters, so a file takes a little more than its length.
     internal const long BootVolumeMargin = 1024 * 1024;
 
+    // HRESULTs of IOException for ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL and ERROR_WRITE_PROTECT.
+    private const int ErrorDiskFull = unchecked((int)0x80070070);
+    private const int ErrorHandleDiskFull = unchecked((int)0x80070027);
+    private const int ErrorWriteProtect = unchecked((int)0x80070013);
+
     private readonly DeviceGatewayApiClient _gateway;
     private readonly HttpClient _downloadHttp;
     private readonly ILogger<BootImageSelfUpdateService> _logger;
@@ -99,7 +112,13 @@ public sealed partial class BootImageSelfUpdateService
     private readonly Func<string, long> _freeSpace;
     private PendingUpdate? _pending;
 
+    // Set once the media's boot.wim is gone, so a drive pulled out afterwards is still reported as not starting.
+    private bool _bootImageRemoved;
+
     private sealed record PendingUpdate(string BootDrive, string ManifestPath, UsbPreparationManifest Manifest, LatestBootImageInfo Latest);
+
+    /// <summary>A partition on the media cannot hold the new image, which no second try changes.</summary>
+    private sealed class NoRoomException(string message) : IOException(message);
 
     /// <summary>Builds the service over the Device Gateway API client and a plain (non-mTLS) HTTP client for SAS downloads.</summary>
     /// <param name="gateway">Device Gateway API client.</param>
@@ -190,9 +209,16 @@ public sealed partial class BootImageSelfUpdateService
                 return new BootImageUpdateCheck(BootImageUpdateStatus.Unavailable, currentManifest.BootImageVersion);
             }
 
+            // Without a published hash the download could never be verified, so it is not fetched at all.
+            if (string.IsNullOrWhiteSpace(latest.Sha256Hash))
+            {
+                LogNoPublishedHash(_logger, latest.Version);
+                return new BootImageUpdateCheck(BootImageUpdateStatus.Failed);
+            }
+
             LogNewerVersionFound(_logger, currentManifest.BootImageVersion, latest.Version);
             _pending = new PendingUpdate(bootDrive, manifestPath, currentManifest, latest);
-            return new BootImageUpdateCheck(BootImageUpdateStatus.UpdateAvailable, latest.Version);
+            return new BootImageUpdateCheck(BootImageUpdateStatus.UpdateAvailable, latest.Version, currentManifest.BootImageVersion);
         }
         catch (Exception ex)
         {
@@ -203,13 +229,21 @@ public sealed partial class BootImageSelfUpdateService
 
     /// <summary>
     /// Downloads the image <see cref="CheckAsync"/> found, verifies it, and replaces the media's
-    /// boot.wim and manifest. Never throws.
+    /// boot.wim and manifest. Can be called again after a failure. Never throws.
     /// </summary>
     public async Task<BootImageApplyResult> ApplyAsync(Action<BootImageUpdateProgress>? onProgress, CancellationToken ct = default)
     {
         if (_pending is not { } pending)
         {
             return BootImageApplyResult.Kept;
+        }
+
+        // The drive can be pulled out at any time; without it there is nothing to write, and it is only
+        // broken if an earlier attempt had already removed its image.
+        if (!File.Exists(pending.ManifestPath))
+        {
+            LogMediaGone(_logger, pending.BootDrive);
+            return _bootImageRemoved ? BootImageApplyResult.MediaWithoutBootImage : BootImageApplyResult.Kept;
         }
 
         var sourcesDir = Path.Combine(pending.BootDrive.TrimEnd('\\') + "\\", "sources");
@@ -221,23 +255,35 @@ public sealed partial class BootImageSelfUpdateService
         var cacheDrive = _findCacheDrive();
         var stagingDir = cacheDrive is null ? sourcesDir : Path.Combine(cacheDrive.TrimEnd('\\') + "\\", "CloudImagingCache", "boot-image");
         var downloadPath = Path.Combine(stagingDir, "boot.wim.download");
-        var currentRemoved = false;
+
+        // True on a second attempt after the old image was removed.
+        _bootImageRemoved |= !File.Exists(bootWim);
+        var verified = false;
         var keepDownload = false;
         try
         {
             // Only a power cut leaves this behind, and it would count against the room on BOOT.
             TryDelete(copyPath);
             Directory.CreateDirectory(stagingDir);
-            LogDownloading(_logger, pending.Latest.Version, downloadPath);
-            await DownloadAsync(pending.Latest.SasTokenUrl, downloadPath, onProgress, ct);
 
-            var actualHash = await ImageHasher.ComputeAsync(downloadPath, percent => onProgress?.Invoke(new BootImageUpdateProgress(BootImageUpdatePhase.Verifying, percent)), ct);
-            if (!string.Equals(actualHash, pending.Latest.Sha256Hash, StringComparison.OrdinalIgnoreCase))
+            // An image verified by an attempt that could not write it is used again rather than downloaded twice.
+            if (File.Exists(downloadPath) && await MatchesPublishedHashAsync(downloadPath, pending.Latest.Sha256Hash, onProgress, ct))
             {
-                LogHashMismatch(_logger, pending.Latest.Version);
-                return BootImageApplyResult.Kept;
+                LogReusingDownload(_logger, pending.Latest.Version, downloadPath);
+            }
+            else
+            {
+                LogDownloading(_logger, pending.Latest.Version, downloadPath);
+
+                // Staged on CACHE, the image still has to fit on BOOT; known from the response headers, before anything is downloaded.
+                await DownloadAsync(pending.Latest.SasTokenUrl, downloadPath, cacheDrive is null ? null : size => EnsureBootHasRoom(sourcesDir, bootWim, size), onProgress, ct);
+                if (!await MatchesPublishedHashAsync(downloadPath, pending.Latest.Sha256Hash, onProgress, ct))
+                {
+                    throw new InvalidDataException($"The download of {pending.Latest.Version} does not match its published SHA-256 hash.");
+                }
             }
 
+            verified = true;
             onProgress?.Invoke(new BootImageUpdateProgress(BootImageUpdatePhase.Applying, null));
             if (cacheDrive is null)
             {
@@ -250,15 +296,13 @@ public sealed partial class BootImageSelfUpdateService
                 var free = _freeSpace(sourcesDir);
                 if (free < size + BootVolumeMargin)
                 {
-                    var current = File.Exists(bootWim) ? new FileInfo(bootWim).Length : 0;
-                    if (free + current < size + BootVolumeMargin)
+                    EnsureBootHasRoom(sourcesDir, bootWim, size);
+                    if (File.Exists(bootWim))
                     {
-                        throw new IOException($"The BOOT partition has room for {(free + current) / 1_000_000} MB, but the new boot image needs {size / 1_000_000} MB.");
+                        LogRemovingCurrentImage(_logger, size / 1_000_000, free / 1_000_000);
+                        File.Delete(bootWim);
+                        _bootImageRemoved = true;
                     }
-
-                    LogRemovingCurrentImage(_logger, size / 1_000_000, free / 1_000_000);
-                    File.Delete(bootWim);
-                    currentRemoved = true;
                 }
 
                 await CopyToMediaAsync(downloadPath, copyPath, onProgress, ct);
@@ -269,21 +313,42 @@ public sealed partial class BootImageSelfUpdateService
             await File.WriteAllTextAsync(pending.ManifestPath, JsonSerializer.Serialize(updatedManifest, ManifestWriteOptions), ct);
 
             _pending = null;
+            _bootImageRemoved = false;
             LogUpdateComplete(_logger, pending.Latest.Version);
             return BootImageApplyResult.Applied;
         }
         catch (Exception ex)
         {
-            if (currentRemoved && !File.Exists(bootWim))
+            // Judged by the drive while it is still there, so a second attempt on a drive whose image is already
+            // gone is never reported as kept; a drive pulled out is judged by what was done to it.
+            var withoutBootImage = File.Exists(pending.ManifestPath) ? !File.Exists(bootWim) : _bootImageRemoved;
+            if (withoutBootImage)
             {
-                // The verified image stays on CACHE, so it can still be copied into place by hand.
-                keepDownload = true;
-                LogMediaWithoutBootImage(_logger, downloadPath, bootWim, LoggedFailure.Reason(ex), LoggedFailure.StackTrace(ex));
+                // A verified image stays on CACHE, so Try again, or a copy by hand, can still put it in place.
+                keepDownload = verified;
+                if (verified)
+                {
+                    LogMediaWithoutBootImage(_logger, downloadPath, bootWim, LoggedFailure.Reason(ex), LoggedFailure.StackTrace(ex));
+                }
+                else
+                {
+                    LogMediaStillWithoutBootImage(_logger, LoggedFailure.Reason(ex), LoggedFailure.StackTrace(ex));
+                }
+
                 return BootImageApplyResult.MediaWithoutBootImage;
             }
 
-            LogSelfUpdateFailed(_logger, LoggedFailure.Reason(ex), LoggedFailure.StackTrace(ex));
-            return BootImageApplyResult.Kept;
+            var result = Classify(ex);
+            if (result == BootImageApplyResult.NoRoom)
+            {
+                LogNoRoom(_logger, pending.Latest.Version, LoggedFailure.Reason(ex));
+            }
+            else
+            {
+                LogSelfUpdateFailed(_logger, LoggedFailure.Reason(ex), LoggedFailure.StackTrace(ex));
+            }
+
+            return result;
         }
         finally
         {
@@ -295,7 +360,41 @@ public sealed partial class BootImageSelfUpdateService
         }
     }
 
-    private async Task DownloadAsync(string sasTokenUrl, string destinationPath, Action<BootImageUpdateProgress>? onProgress, CancellationToken ct)
+    /// <summary>
+    /// What a failure that left the current image in place means for the technician: no room and
+    /// write protection need something done to the drive, anything else may pass on a second try.
+    /// </summary>
+    internal static BootImageApplyResult Classify(Exception ex) => ex switch
+    {
+        NoRoomException => BootImageApplyResult.NoRoom,
+        IOException { HResult: ErrorDiskFull or ErrorHandleDiskFull } => BootImageApplyResult.NoRoom,
+        IOException { HResult: ErrorWriteProtect } => BootImageApplyResult.WriteProtected,
+        _ => BootImageApplyResult.Kept,
+    };
+
+    /// <summary>Throws when BOOT cannot hold an image of <paramref name="size"/> bytes even once the current one is removed.</summary>
+    private void EnsureBootHasRoom(string sourcesDir, string bootWim, long size)
+    {
+        var free = _freeSpace(sourcesDir);
+        if (free >= size + BootVolumeMargin)
+        {
+            return;
+        }
+
+        var current = File.Exists(bootWim) ? new FileInfo(bootWim).Length : 0;
+        if (free + current < size + BootVolumeMargin)
+        {
+            throw new NoRoomException($"The BOOT partition has room for {(free + current) / 1_000_000} MB, but the new boot image needs {size / 1_000_000} MB.");
+        }
+    }
+
+    private static async Task<bool> MatchesPublishedHashAsync(string path, string expectedSha256, Action<BootImageUpdateProgress>? onProgress, CancellationToken ct)
+    {
+        var actual = await ImageHasher.ComputeAsync(path, percent => onProgress?.Invoke(new BootImageUpdateProgress(BootImageUpdatePhase.Verifying, percent)), ct);
+        return string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task DownloadAsync(string sasTokenUrl, string destinationPath, Action<long>? ensureRoomFor, Action<BootImageUpdateProgress>? onProgress, CancellationToken ct)
     {
         using var response = await _downloadHttp.GetAsync(sasTokenUrl, HttpCompletionOption.ResponseHeadersRead, ct);
         response.EnsureSuccessStatusCode();
@@ -308,8 +407,10 @@ public sealed partial class BootImageSelfUpdateService
             var free = _freeSpace(destinationPath);
             if (free < needed)
             {
-                throw new IOException($"{Path.GetPathRoot(destinationPath)} has {free / 1_000_000} MB free, but the boot image needs {needed / 1_000_000} MB.");
+                throw new NoRoomException($"{Path.GetPathRoot(destinationPath)} has {free / 1_000_000} MB free, but the boot image needs {needed / 1_000_000} MB.");
             }
+
+            ensureRoomFor?.Invoke(needed);
         }
 
         await using var source = await response.Content.ReadAsStreamAsync(ct);
@@ -329,7 +430,17 @@ public sealed partial class BootImageSelfUpdateService
             }
 
             stall.CancelAfter(DownloadStallTimeout);
-            var read = await source.ReadAsync(buffer, stall.Token);
+            int read;
+            try
+            {
+                read = await source.ReadAsync(buffer, stall.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // Otherwise the log would only say the operation was canceled.
+                throw new TimeoutException($"The download stopped: nothing arrived for {DownloadStallTimeout.TotalSeconds:0} seconds after {done / 1_000_000} MB.");
+            }
+
             if (read == 0)
             {
                 break;
@@ -377,25 +488,17 @@ public sealed partial class BootImageSelfUpdateService
         }
     }
 
-    /// <summary>Copies every field from <paramref name="current"/> except <c>BootImageVersion</c>, which becomes <paramref name="newVersion"/>. Keeping this as its own method is what makes field preservation (e.g. LocationId/LocationName) unit-testable without a real BOOT volume.</summary>
+    /// <summary>
+    /// The manifest with the new boot image. A copy made with <c>with</c>, so every other field Media
+    /// Builder wrote survives, including ones added later; listing them by hand once dropped the
+    /// location, and later the driver sets. Its own method so this is unit-testable without a BOOT volume.
+    /// </summary>
     private static UsbPreparationManifest BuildUpdatedManifest(UsbPreparationManifest current, string newVersion, Guid? newBootImageId) =>
-        new()
+        current with
         {
-            ManifestVersion = current.ManifestVersion,
-            PreparedAt = current.PreparedAt,
-            ToolVersion = current.ToolVersion,
             BootImageVersion = newVersion,
             BootImageId = newBootImageId,
             PreparedForTesting = false,
-            SelectedDiskId = current.SelectedDiskId,
-            LocationId = current.LocationId,
-            LocationName = current.LocationName,
-            Architecture = current.Architecture,
-            BootImageBase = current.BootImageBase,
-            ManagedWifiIncluded = current.ManagedWifiIncluded,
-            PartitionSchema = current.PartitionSchema,
-            ValidationResults = current.ValidationResults,
-            AutoStartConfigured = current.AutoStartConfigured,
         };
 
     /// <summary>Null on either side means <see cref="MachineArchitecture.X64"/> (pre-architecture-tracking manifests/responses).</summary>
@@ -428,9 +531,9 @@ public sealed partial class BootImageSelfUpdateService
                 }
             }
         }
-        catch (ManagementException)
+        catch (Exception ex) when (ex is ManagementException or COMException)
         {
-            // Treated the same as "not found" by the caller.
+            // Treated the same as "not found" by the caller; a broken WMI in a custom image throws COMException.
         }
         return null;
     }
@@ -453,20 +556,32 @@ public sealed partial class BootImageSelfUpdateService
     [LoggerMessage(Level = LogLevel.Information, Message = "Boot image self-update: newer version available ({CurrentVersion} -> {LatestVersion}).")]
     private static partial void LogNewerVersionFound(ILogger logger, string currentVersion, string latestVersion);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Boot image self-update: downloaded WIM hash did not match the expected hash for version {Version}. Aborting and keeping the current boot.wim.")]
-    private static partial void LogHashMismatch(ILogger logger, string version);
-
     [LoggerMessage(Level = LogLevel.Information, Message = "Boot image self-update: boot.wim replaced with version {Version}. A restart is needed to use it.")]
     private static partial void LogUpdateComplete(ILogger logger, string version);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Boot image self-update: downloading {Version} to {Path}.")]
     private static partial void LogDownloading(ILogger logger, string version, string path);
 
+    [LoggerMessage(Level = LogLevel.Information, Message = "Boot image self-update: {Path} already holds the verified image {Version}, so it is written without downloading it again.")]
+    private static partial void LogReusingDownload(ILogger logger, string version, string path);
+
     [LoggerMessage(Level = LogLevel.Information, Message = "Boot image self-update: the BOOT partition cannot hold both images ({NewMb} MB needed, {FreeMb} MB free), so the current boot.wim is removed first.")]
     private static partial void LogRemovingCurrentImage(ILogger logger, long newMb, long freeMb);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Boot image self-update: the new boot image could not be written after the old one was removed, so the USB drive does not start. Copy {VerifiedImage} to {BootImage}, or prepare the drive again in Media Builder. {Reason}")]
     private static partial void LogMediaWithoutBootImage(ILogger logger, string verifiedImage, string bootImage, string reason, Exception? ex);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Boot image self-update: the USB drive still has no boot image and does not start. Prepare it again in Media Builder. {Reason}")]
+    private static partial void LogMediaStillWithoutBootImage(ILogger logger, string reason, Exception? ex);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Boot image self-update: the USB drive has no room for {Version}, so it keeps its current boot image until it is prepared again in Media Builder. {Reason}")]
+    private static partial void LogNoRoom(ILogger logger, string version, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Boot image self-update: {BootDrive} is no longer there, so nothing was written. The USB drive was probably removed.")]
+    private static partial void LogMediaGone(ILogger logger, string bootDrive);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Boot image self-update: boot image {Version} is published without a SHA-256 hash, so it cannot be verified and is not downloaded.")]
+    private static partial void LogNoPublishedHash(ILogger logger, string version);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Boot image self-update check failed, continuing with the current boot.wim: {Reason}")]
     private static partial void LogSelfUpdateFailed(ILogger logger, string reason, Exception? ex);

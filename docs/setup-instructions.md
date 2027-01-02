@@ -229,9 +229,13 @@ Cloud Imaging uses three separate Entra ID App Registrations, each with a single
      - Allowed member types: Users/Groups
      - Description: `Prepare USB storage devices with an already-published boot image. Cannot generate new boot images.`
 7. **Grant access to the Operator API (required):** Under **API permissions** > **Add a
-   permission** > **My APIs** > select **Cloud Imaging Operator API** > **Delegated
-   permissions** > check `user_impersonation` > **Add permissions**. Then click **Grant admin
-   consent for &lt;your tenant&gt;**. The Media Builder requests the
+   permission** > **APIs my organization uses**, search for the Operator API's client ID and
+   select **Cloud Imaging Operator API** > **Delegated permissions** > check
+   `user_impersonation` > **Add permissions**. Searching by client ID picks the right
+   registration when the tenant has several with similar names. Don't use **My APIs**: it only
+   lists registrations you own, so it's empty when someone else created the Operator API
+   registration. Then click **Grant
+   admin consent for &lt;your tenant&gt;**. The Media Builder requests the
    `api://<operatorApiClientId>/.default` scope, which only succeeds once this permission is
    consented; skipping it fails sign-in with **AADSTS650057**.
 
@@ -240,11 +244,28 @@ Cloud Imaging uses three separate Entra ID App Registrations, each with a single
 `verify-app-registrations.ps1` re-checks the settings above via Microsoft Graph (read-only, no
 changes made) and prints a pass/fail checklist, so mistakes surface now instead of as a cryptic
 AADSTS error later. It's part of the deployment bundle from
-[Get the Deployment Scripts](#get-the-deployment-scripts) above; run it from the `deploy/` folder:
+[Get the Deployment Scripts](#get-the-deployment-scripts) above; run it from the folder you
+extracted the bundle into.
+
+Pass the tenant that holds the three registrations. It's shown as **Directory (tenant) ID** on
+any registration's **Overview** page, and the tenant's primary domain (for example
+`contoso.onmicrosoft.com`) works too:
 
 ```powershell
-.\scripts\verify-app-registrations.ps1 -PortalClientId "<portalClientId>" -OperatorApiClientId "<operatorApiClientId>" -MediaBuilderClientId "<mediaBuilderClientId>"
+.\scripts\verify-app-registrations.ps1 -PortalClientId "<portalClientId>" -OperatorApiClientId "<operatorApiClientId>" -MediaBuilderClientId "<mediaBuilderClientId>" -TenantId "<tenantId>"
 ```
+
+If every registration is reported as **not found**, the check signed in to the wrong tenant.
+This happens when you can reach more than one tenant, or an earlier Microsoft Graph session is
+still open. Make sure the tenant ID is right. If it is, clear the session and run the check again:
+
+```powershell
+Disconnect-MgGraph
+.\scripts\verify-app-registrations.ps1 -PortalClientId "<portalClientId>" -OperatorApiClientId "<operatorApiClientId>" -MediaBuilderClientId "<mediaBuilderClientId>" -TenantId "<tenantId>"
+```
+
+The script prints the tenant it connected to at the top of its output, so you can confirm it's
+the one holding the registrations.
 
 A couple of things (admin consent status) can't be checked from a script and are called out at
 the end as manual checks instead.

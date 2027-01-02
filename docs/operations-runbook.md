@@ -133,16 +133,28 @@ the interruption as a diagnosable outcome. See [Session lifecycle](session-lifec
 
 **Cause**: When the Client starts, the **Getting ready** screen checks for a local disk, a network
 connection and the Device Gateway API. Once the Device Gateway answers, it also checks for a newer
-boot image for the USB media. A newer one is downloaded to the drive's CACHE partition with a progress
-bar, verified and copied over `sources\boot.wim` on the BOOT partition. BOOT often has no room for two
-boot images, so the old one is removed first when needed. The download is then cleared from CACHE and the
-screen stops with **Restart now** so the device boots the new image. If the update cannot be
-downloaded or verified, the media keeps its current boot image and startup carries on. If the new
-image cannot be written after the old one was removed, the row says to prepare the USB drive again;
-until then the verified image is still at `CloudImagingCache\boot-image\boot.wim.download` on CACHE
-and can be copied to `sources\boot.wim` on BOOT from the command prompt. The check is skipped without
-a network. Every operation needs the Device Gateway, so if it cannot be
-used, Operation Selection opens with every option disabled and a banner naming the reason:
+boot image for the USB media. A newer one is downloaded to the drive's CACHE partition, verified and
+copied over `sources\boot.wim` on the BOOT partition, while the screen is titled **Updating the boot
+image**, names both versions and asks to keep the drive plugged in. BOOT often has no room for two
+boot images, so the old one is removed first when needed. The download is then cleared from CACHE and,
+after a 10-second countdown, the device restarts from the same USB drive: on a UEFI device the Client
+points the firmware's one-time boot option (`BootNext`) at the one this session started from, without
+changing the boot order. A device started in legacy BIOS mode, or firmware that ignores `BootNext`,
+restarts in its normal boot order. If the update cannot be downloaded, verified or written, the screen
+stops with **Try again** and **Continue**; **Continue** keeps the current boot image and carries on.
+When BOOT or CACHE has no room for the new image, for example because cached OS images and driver
+sets fill CACHE, the screen says so before anything is downloaded and offers only **Continue**: the
+drive updates once it is prepared again in Media Builder. A write-protected drive is named as such;
+turn its write protection off and select **Try again**. If the new image cannot be written after the
+old one was removed, the screen says the USB drive no longer starts. **Try again** then writes the
+verified image kept at `CloudImagingCache\boot-image\boot.wim.download` on CACHE without downloading
+it again; it can also be copied to `sources\boot.wim` on BOOT from the command prompt, or the drive
+prepared again in Media Builder. **Continue** still images this device. When the check itself fails,
+for example because the Device Gateway returns an error, the row says **Could not check** and startup
+carries on; **No update offered** means nothing is published for the drive's architecture and base,
+or a test drive stays on its pre-production image. The check is skipped without a network. Every
+operation needs the Device Gateway, so if it cannot be used, Operation Selection opens with every
+option disabled and a banner naming the reason:
 
 | Banner | Meaning |
 |---|---|

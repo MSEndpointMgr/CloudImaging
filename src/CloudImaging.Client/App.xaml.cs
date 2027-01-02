@@ -184,14 +184,15 @@ public partial class App : Application
             managedWifi: s_managedWifi, wifiSupported: s_managedWifi is not null,
             checkBootImageUpdate: s_selfUpdate is null ? null : s_selfUpdate.CheckAsync,
             applyBootImageUpdate: s_selfUpdate is null ? null : s_selfUpdate.ApplyAsync,
-            restartDevice: new SystemRestartService(lf.CreateLogger<SystemRestartService>()).Restart);
+            restartDevice: new SystemRestartService(lf.CreateLogger<SystemRestartService>()).RestartFromThisBootDevice,
+            holdRestart: () => window.OwnedWindows.Count > 0);
         window.NavigateTo(new StartupView { DataContext = startupChecks });
         var minimumDisplay = Task.Delay(StartupMinimumDisplay);
 
         using var timeout = new CancellationTokenSource(s_managedWifi is null ? StartupChecksTimeout : WifiStartupChecksTimeout);
         var readiness = await startupChecks.RunAsync(timeout.Token);
 
-        // The running image is now older than the media's: Getting ready stays up with Restart now.
+        // The running image is now older than the media's: Getting ready counts down and restarts from the USB drive.
         // Refresh the Wi-Fi copy first: the gateway also encrypts it to the active certificate, which the
         // updated image may carry after a certificate rotation, so the next boot can still read it.
         if (readiness.RestartRequired)
@@ -201,6 +202,8 @@ public partial class App : Application
                 using var refreshLimit = new CancellationTokenSource(WifiRefreshBeforeRestartTimeout);
                 await s_managedWifi.RefreshFromGatewayAsync(gateway, refreshLimit.Token);
             }
+
+            startupChecks.StartRestartCountdown();
             return;
         }
 
@@ -294,20 +297,38 @@ public partial class App : Application
                         findNetworkAdapter: () => null,
                         networkWait: TimeSpan.FromSeconds(3)))),
                 ("13 · Startup: boot media update", () => _ = ShowOperationSelectionAsync(window, gateway, lf,
-                    startupChecks: new StartupViewModel(
-                        _ => Task.FromResult(new GatewayProbeResult(GatewayReachability.Reachable, null)),
-                        autopilotToolingPresent: false,
-                        findNetworkAdapter: () => "Intel(R) Ethernet Connection I219-LM (10.20.4.31)",
-                        checkBootImageUpdate: _ => Task.FromResult(new BootImageUpdateCheck(BootImageUpdateStatus.UpdateAvailable, "2026.10.22.1")),
-                        applyBootImageUpdate: DevSimulateBootImageUpdateAsync,
-                        restartDevice: new SystemRestartService(lf.CreateLogger<SystemRestartService>()).Restart))),
-                ("14 · Imaging Progress: waiting for AC power", () => window.NavigateTo(BuildSampleAcPowerWaitView())),
+                    startupChecks: DevBootImageUpdateChecks(window, lf, BootImageApplyResult.Applied))),
+                ("14 · Startup: boot media update fails", () => _ = ShowOperationSelectionAsync(window, gateway, lf,
+                    startupChecks: DevBootImageUpdateChecks(window, lf, BootImageApplyResult.Kept, BootImageApplyResult.Applied))),
+                ("15 · Startup: USB drive no longer starts", () => _ = ShowOperationSelectionAsync(window, gateway, lf,
+                    startupChecks: DevBootImageUpdateChecks(window, lf, BootImageApplyResult.MediaWithoutBootImage, BootImageApplyResult.Applied))),
+                ("16 · Startup: no room on the USB drive", () => _ = ShowOperationSelectionAsync(window, gateway, lf,
+                    startupChecks: DevBootImageUpdateChecks(window, lf, BootImageApplyResult.NoRoom))),
+                ("17 · Imaging Progress: waiting for AC power", () => window.NavigateTo(BuildSampleAcPowerWaitView())),
             ]);
         launcher.Show();
     }
 
+    /// <summary>DEV-ONLY: Getting ready with a boot image update that ends with each outcome in turn, so Try again can be followed through.</summary>
+    private static StartupViewModel DevBootImageUpdateChecks(MainWindow window, ILoggerFactory lf, params BootImageApplyResult[] outcomes)
+    {
+        var attempt = 0;
+        return new StartupViewModel(
+            _ => Task.FromResult(new GatewayProbeResult(GatewayReachability.Reachable, null)),
+            autopilotToolingPresent: false,
+            findNetworkAdapter: () => "Intel(R) Ethernet Connection I219-LM (10.20.4.31)",
+            checkBootImageUpdate: _ => Task.FromResult(new BootImageUpdateCheck(BootImageUpdateStatus.UpdateAvailable, "2026.10.22.1", "2026.10.15.1")),
+            applyBootImageUpdate: async (onProgress, ct) =>
+            {
+                await DevSimulateBootImageUpdateAsync(onProgress, ct);
+                return outcomes[Math.Min(attempt++, outcomes.Length - 1)];
+            },
+            restartDevice: new SystemRestartService(lf.CreateLogger<SystemRestartService>()).RestartFromThisBootDevice,
+            holdRestart: () => window.OwnedWindows.Count > 0);
+    }
+
     /// <summary>DEV-ONLY: walks the boot image update through every phase in a few seconds.</summary>
-    private static async Task<BootImageApplyResult> DevSimulateBootImageUpdateAsync(Action<BootImageUpdateProgress> onProgress, CancellationToken ct)
+    private static async Task DevSimulateBootImageUpdateAsync(Action<BootImageUpdateProgress> onProgress, CancellationToken ct)
     {
         const long total = 640_000_000;
         for (var percent = 0; percent <= 100; percent += 2)
@@ -325,7 +346,6 @@ public partial class App : Application
             onProgress(new BootImageUpdateProgress(BootImageUpdatePhase.Applying, percent, total * percent / 100, total));
             await Task.Delay(40, ct);
         }
-        return BootImageApplyResult.Applied;
     }
 
     /// <summary>DEV-ONLY: SessionInitView seeded with a fake session so the screen renders.</summary>

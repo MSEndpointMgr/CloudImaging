@@ -16,6 +16,8 @@ coverage/
 *.ncrunch*
 *_ReSharper*
 *.DotSettings.user
+# WPF markup-compile temp project; left behind when a build is interrupted
+*_wpftmp.csproj
 
 # -------
 # .NET publish output (dotnet publish / deploy staging — never source)

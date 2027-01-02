@@ -403,8 +403,10 @@ public sealed partial class DeviceGatewayApiClient
     /// download URL, used by <see cref="BootImageSelfUpdateService"/> to detect stale boot media
     /// (T071b, FR-059a). Signed with the boot media private key, because the answer is a link to a
     /// boot image that carries that key; no device-session token. Returns null without a boot media
-    /// certificate, on any non-success response (this check must never block Client startup), and on
-    /// 204, which means this stick runs a pre-production image that must not be replaced.
+    /// certificate, on 204, which means this stick runs a pre-production image that must not be
+    /// replaced, and on 404, when nothing is published for its architecture and base. Any other
+    /// failure throws <see cref="DeviceGatewayApiException"/>, so it is reported as a check that
+    /// failed rather than as no update; the self-update check catches it, so startup is never blocked.
     /// </summary>
     public async Task<LatestBootImageInfo?> GetLatestBootImageAsync(MachineArchitecture architecture = MachineArchitecture.X64, Guid? currentBootImageId = null, BootImageBase bootImageBase = BootImageBase.WindowsPE, string? serialNumber = null, CancellationToken ct = default)
     {
@@ -421,7 +423,12 @@ public sealed partial class DeviceGatewayApiClient
         {
             var failure = await DeviceGatewayApiException.FromResponseAsync(response, ct);
             LogHttpRequestFailed(_logger, "POST", path, (int)response.StatusCode, failure.ProblemType, failure.Message);
-            return null;
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+
+            throw failure;
         }
 
         if (response.StatusCode == System.Net.HttpStatusCode.NoContent)
